@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 from app.config import settings
+from app.models.setting import SystemSetting
 from app.models.user import User
 from app.schemas.user import UpdatePreferencesRequest, UserPreferencesResponse
+from app.services.quota_service import effective_daily_quota
 from app.services.scan_settings_service import scan_settings
 from app.services.system_setting_service import fetch_system_settings
 from app.services.tier_service import resolve_tier_policy, review_goal, validate_user_preferences
 
 
-async def read_preferences(current_user: User) -> UserPreferencesResponse:
-    """Lấy thiết lập học tập cá nhân và danh sách quyền lợi theo gói cước."""
+def _build_preferences_response(
+    current_user: User, system_settings: SystemSetting
+) -> UserPreferencesResponse:
     policy = resolve_tier_policy(current_user.account_tier)
-    system_settings = await fetch_system_settings()
     return UserPreferencesResponse(
         preferences=current_user.preferences.model_copy(
             update={"preferred_voice_id": settings.POLLY_VOICE_ID}
@@ -23,6 +25,22 @@ async def read_preferences(current_user: User) -> UserPreferencesResponse:
         max_daily_review_goal=policy["max_daily_review_goal"],
         effective_daily_review_goal=review_goal(current_user, system_settings),
         scan_settings=scan_settings(current_user, system_settings),
+    )
+
+
+async def read_preferences(current_user: User) -> UserPreferencesResponse:
+    """Lấy thiết lập học tập cá nhân và danh sách quyền lợi theo gói cước."""
+    system_settings = await fetch_system_settings()
+    return _build_preferences_response(current_user, system_settings)
+
+
+async def read_preferences_and_quota(
+    current_user: User,
+) -> tuple[UserPreferencesResponse, int]:
+    system_settings = await fetch_system_settings()
+    return (
+        _build_preferences_response(current_user, system_settings),
+        effective_daily_quota(current_user, system_settings),
     )
 
 

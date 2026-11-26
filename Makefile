@@ -10,9 +10,9 @@ install:
 dev:
 	.venv/bin/uvicorn app.main:app --reload
 
-# Chạy toàn bộ kiểm thử
+# Chạy toàn bộ kiểm thử (an toàn cả trên CI không có .env)
 test:
-	.venv/bin/python -m unittest discover tests
+	PYTHONDONTWRITEBYTECODE=1 SECRET_KEY=$${SECRET_KEY:-offline-ci-test-secret-key} .venv/bin/python -m unittest discover tests
 
 # Kiểm tra lỗi cú pháp và code style
 lint:

@@ -41,6 +41,12 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
             stack.enter_context(
+                patch(
+                    "app.services.google_auth_service.close_google_session",
+                    side_effect=lambda: events.append("google_closed"),
+                )
+            )
+            stack.enter_context(
                 patch("app.main.close_redis_pool", new=lambda: record("redis_closed"))
             )
             stack.enter_context(
@@ -58,6 +64,7 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                 "generation_finished",
                 "storage_closed",
                 "aws_closed",
+                "google_closed",
                 "redis_closed",
                 "mongo_closed",
             ],

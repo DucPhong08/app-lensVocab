@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 
 @dataclass
@@ -43,7 +43,7 @@ def compute_sm2(
         raise ValueError(f"quality phải trong khoảng 0-5, nhận được: {quality}")
 
     if today is None:
-        today = date.today()
+        today = datetime.now(UTC).date()
 
     # Cập nhật efactor theo công thức SM-2 gốc
     new_efactor = efactor + (

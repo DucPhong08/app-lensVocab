@@ -7,7 +7,7 @@ from typing import Annotated
 
 from beanie import Document, Indexed
 from pydantic import Field
-from pymongo import ASCENDING, IndexModel
+from pymongo import ASCENDING, DESCENDING, IndexModel
 
 _DEFAULT_EFACTOR = 2.5
 
@@ -32,7 +32,6 @@ class GlobalFlashcard(Document):
 
     class Settings:
         name = "global_flashcards"
-        indexes = ["keyword"]
 
 
 class UserFlashcard(Document):
@@ -46,7 +45,7 @@ class UserFlashcard(Document):
     interval: int = 1
     repetitions: int = 0
     efactor: float = _DEFAULT_EFACTOR
-    next_review_date: date = Field(default_factory=date.today)
+    next_review_date: date = Field(default_factory=lambda: datetime.now(UTC).date())
     total_reviews: int = 0
 
     added_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -58,4 +57,13 @@ class UserFlashcard(Document):
             "user_id",
             "next_review_date",
             IndexModel([("user_id", ASCENDING), ("global_flashcard_id", ASCENDING)], unique=True),
+            IndexModel([("user_id", ASCENDING), ("added_at", DESCENDING), ("_id", ASCENDING)]),
+            IndexModel(
+                [
+                    ("user_id", ASCENDING),
+                    ("status", ASCENDING),
+                    ("next_review_date", ASCENDING),
+                    ("_id", ASCENDING),
+                ]
+            ),
         ]

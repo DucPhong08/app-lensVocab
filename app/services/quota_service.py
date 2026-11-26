@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import redis.asyncio as aioredis
 from beanie.odm.utils.encoder import Encoder
@@ -9,6 +9,8 @@ from pymongo import ReturnDocument
 from app.models.setting import SystemSetting
 from app.models.user import AccountTier, User
 from app.services.system_setting_service import fetch_system_settings
+
+_ENCODER = Encoder()
 
 
 class QuotaExceededError(Exception):
@@ -21,6 +23,19 @@ class MaintenanceModeError(Exception):
     """Raise khi hệ thống đang ở chế độ bảo trì."""
 
     pass
+
+
+def effective_daily_quota(
+    user: User, sys_settings: SystemSetting, today: date | None = None
+) -> int:
+    current_day = today if today is not None else datetime.now(UTC).date()
+    if user.quota_reset_date is not None and user.quota_reset_date != current_day:
+        return (
+            sys_settings.premium_daily_quota
+            if user.account_tier == AccountTier.PREMIUM
+            else sys_settings.free_daily_quota
+        )
+    return user.daily_quota_left
 
 
 async def check_and_consume_quota(
@@ -58,9 +73,8 @@ async def check_and_consume_quota(
             }
         }
     ]
-    encoder = Encoder()
     document = await User.get_motor_collection().find_one_and_update(
-        encoder.encode(query), encoder.encode(update), return_document=ReturnDocument.AFTER
+        _ENCODER.encode(query), _ENCODER.encode(update), return_document=ReturnDocument.AFTER
     )
     if document is None:
         raise QuotaExceededError("QUOTA_EXCEEDED")

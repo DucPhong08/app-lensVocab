@@ -133,3 +133,121 @@ class ObjectSelectionTests(unittest.IsolatedAsyncioTestCase):
         result.candidates = [self.cup, alias, book]
         items = selection.detected_objects(result, options(3), self.user)
         self.assertEqual([item.keyword for item in items], ["Cup", "Book", "Cup"])
+
+    async def test_unselectable_scene_labels_never_crowd_out_second_real_object_instance(self):
+        scene_labels = [
+            RekognitionLabel(name, 95 - idx, [], [], [])
+            for idx, name in enumerate(("Floor", "Wall", "Ceiling", "Tabletop"))
+        ]
+        result = detection([self.cup, *scene_labels])
+        result.candidates = [self.cup, *scene_labels]
+        items = selection.detected_objects(result, options(5), self.user)
+        selectable = [item for item in items if item.selection_token is not None]
+        self.assertEqual([item.keyword for item in selectable], ["Cup", "Cup"])
+        self.assertEqual([item.bounding_box.left for item in selectable], [0.1, 0.6])
+
+    def test_rekognition_per_instance_confidence_is_enforced_not_parent_label_confidence(self):
+        from unittest.mock import MagicMock
+
+        from app.services import ai_service
+
+        client = MagicMock()
+        client.detect_labels.return_value = {
+            "Labels": [
+                {
+                    "Name": "Cup",
+                    "Confidence": 98.0,
+                    "Instances": [
+                        {
+                            "Confidence": 96.0,
+                            "BoundingBox": {"Width": 0.2, "Height": 0.3, "Left": 0.1, "Top": 0.2},
+                        },
+                        {
+                            "Confidence": 32.0,
+                            "BoundingBox": {"Width": 0.2, "Height": 0.3, "Left": 0.6, "Top": 0.2},
+                        },
+                    ],
+                }
+            ]
+        }
+        with patch.object(ai_service, "_get_rekognition_client", return_value=client):
+            parsed = ai_service._sync_detect_labels(b"fixture", max_labels=5)
+        strict = ScanSettings(
+            max_detected_objects=5, max_allowed_objects=10, confidence_threshold=0.75
+        )
+        items = selection.detected_objects(parsed, strict, self.user)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].confidence, 96.0)
+        self.assertIsNotNone(items[0].selection_token)
+        self.assertEqual(items[1].confidence, 32.0)
+        self.assertIsNone(items[1].selection_token)
+
+    async def test_object_selection_http_routes_enforce_auth_validation_and_guest_rate_limit(self):
+        import httpx
+
+        from app.dependencies.auth import get_current_user
+        from app.main import app
+        from app.services.guest_quota_service import GuestScanLimitError
+
+        guest_token = selection.detected_objects(detection([self.cup]), options(5), None)[
+            0
+        ].selection_token
+        user_token = selection.detected_objects(detection([self.cup]), options(5), self.user)[
+            0
+        ].selection_token
+        redis = AsyncMock()
+        redis.eval = AsyncMock(return_value=0)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            self.assertEqual(
+                (
+                    await client.post(
+                        "/vision/objects/select", json={"selection_token": user_token}
+                    )
+                ).status_code,
+                401,
+            )
+            # Invalid guest token rejected in memory without touching Redis/Mongo
+            with patch("app.routers.vision.get_redis") as get_redis_mock:
+                bad = await client.post(
+                    "/vision/objects/select/guest", json={"selection_token": "tampered"}
+                )
+                self.assertEqual(bad.status_code, 400)
+                self.assertEqual(bad.json()["detail"], "OBJECT_SELECTION_EXPIRED_OR_INVALID")
+                get_redis_mock.assert_not_called()
+
+            with (
+                patch("app.routers.vision.get_redis", return_value=redis),
+                patch.object(
+                    selection,
+                    "fetch_system_settings",
+                    AsyncMock(return_value=SystemSetting.model_construct()),
+                ),
+                patch.object(selection, "get_flashcard", AsyncMock(return_value=self.payload)),
+            ):
+                ok_guest = await client.post(
+                    "/vision/objects/select/guest", json={"selection_token": guest_token}
+                )
+                self.assertEqual(ok_guest.status_code, 200)
+                self.assertEqual(ok_guest.json()["keyword"], "cup")
+
+                with patch(
+                    "app.routers.vision.consume_guest_selection_quota",
+                    AsyncMock(side_effect=GuestScanLimitError("GUEST_SLOW_DOWN")),
+                ):
+                    throttled = await client.post(
+                        "/vision/objects/select/guest", json={"selection_token": guest_token}
+                    )
+                    self.assertEqual(throttled.status_code, 429)
+                    self.assertEqual(throttled.headers.get("Retry-After"), "10")
+
+                app.dependency_overrides[get_current_user] = lambda: self.user
+                try:
+                    ok_user = await client.post(
+                        "/vision/objects/select", json={"selection_token": user_token}
+                    )
+                    self.assertEqual(ok_user.status_code, 200)
+                    self.assertEqual(ok_user.json()["keyword"], "cup")
+                finally:
+                    app.dependency_overrides.clear()

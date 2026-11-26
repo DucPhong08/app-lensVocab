@@ -110,7 +110,8 @@ async def upload_flashcard_image(
     try:
         return await set_card_image(current_user.id, user_flashcard_id, data, box, style=style)
     except CardImageError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        headers = {"Retry-After": "2"} if exc.status == 429 else None
+        raise HTTPException(status_code=exc.status, detail=str(exc), headers=headers) from exc
 
 
 @router.get("/flashcards/{user_flashcard_id}/image", response_model=CardImageResponse)

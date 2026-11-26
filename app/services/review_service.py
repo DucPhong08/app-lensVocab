@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 from pymongo.errors import DuplicateKeyError
 
@@ -25,7 +25,7 @@ class FlashcardNotFoundError(Exception):
 
 async def fetch_today_queue(current_user: User) -> list[ReviewCardResponse]:
     """Lấy danh sách các thẻ cần ôn hôm nay theo thuật toán SM-2 và trần chống nản."""
-    today = date.today()
+    today = datetime.now(UTC).date()
 
     # Cắt hàng đợi theo mục tiêu của user và trần quy định của gói cước
     sys_settings = await fetch_system_settings()
@@ -42,7 +42,7 @@ async def fetch_today_queue(current_user: User) -> list[ReviewCardResponse]:
                 "next_review_date": {"$lte": today},
             }
         )
-        .sort("next_review_date")
+        .sort([("next_review_date", 1), ("_id", 1)])
         .limit(effective_cap)
         .to_list()
     )

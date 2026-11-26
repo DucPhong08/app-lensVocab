@@ -32,39 +32,45 @@ def overlap(a: BoundingBoxSchema, b: BoundingBoxSchema) -> float:
 
 def detected_objects(result: VisionResult, options: ScanSettings, user: User | None):
     scan_id = uuid.uuid4().hex
-    items: list[DetectedObjectItem] = []
+    primary: list[DetectedObjectItem] = []
+    secondary: list[DetectedObjectItem] = []
+    seen_boxes: list[BoundingBoxSchema] = []
     entries = [
         (label, label.instances or ([label.bounding_box] if label.bounding_box else [None]))
         for label in (result.candidates or result.labels)
     ]
-    # Show distinct labels before additional instances of the same label.
+    # Show distinct selectable labels before additional instances; keep non-selectable
+    # metadata only when selectable objects do not fill max_detected_objects.
     for index in range(max((len(boxes) for _, boxes in entries), default=0)):
         for label, boxes in entries:
             if index >= len(boxes):
                 continue
             box = boxes[index]
             bounds = None
+            inst_conf = (
+                box.confidence
+                if (box is not None and box.confidence is not None)
+                else label.confidence
+            )
             if box is not None:
                 try:
                     crop = CropBox(width=box.width, height=box.height, left=box.left, top=box.top)
                     bounds = BoundingBoxSchema(**crop.model_dump())
                 except ValidationError:
                     continue
-                if any(
-                    item.bounding_box and overlap(bounds, item.bounding_box) >= 0.85
-                    for item in items
-                ):
+                if any(overlap(bounds, existing) >= 0.85 for existing in seen_boxes):
                     continue
+                seen_boxes.append(bounds)
             item = DetectedObjectItem(
                 object_id=uuid.uuid4().hex,
                 keyword=label.name,
-                confidence=round(label.confidence, 2),
+                confidence=round(inst_conf, 2),
                 bounding_box=bounds,
                 categories=label.categories,
                 aliases=label.aliases,
                 parents=label.parents,
             )
-            if bounds is not None and options.accepts_confidence(label.confidence):
+            if bounds is not None and options.accepts_confidence(inst_conf):
                 # No sub claim: this token must never authenticate an application session.
                 item.selection_token = jwt.encode(
                     {
@@ -77,13 +83,15 @@ def detected_objects(result: VisionResult, options: ScanSettings, user: User | N
                     settings.SECRET_KEY,
                     algorithm=settings.ALGORITHM,
                 )
-            items.append(item)
-            if len(items) >= options.max_detected_objects:
-                return items
-    return items
+                primary.append(item)
+                if len(primary) >= options.max_detected_objects:
+                    return primary
+            else:
+                secondary.append(item)
+    return (primary + secondary)[: options.max_detected_objects]
 
 
-async def select_object(token: str, user: User | None, redis) -> ScanResponse:
+def parse_selection_token(token: str, user: User | None) -> DetectedObjectItem:
     try:
         data = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
         if data.get("kind") != "vision_object" or not data.get("exp"):
@@ -94,8 +102,19 @@ async def select_object(token: str, user: User | None, redis) -> ScanResponse:
         if item.bounding_box is None:
             raise ValueError("missing region")
         CropBox.model_validate(item.bounding_box.model_dump())
+        return item
     except (JWTError, ValueError, KeyError, TypeError, ValidationError) as exc:
         raise ObjectSelectionError("OBJECT_SELECTION_EXPIRED_OR_INVALID", 400) from exc
+
+
+async def select_object(
+    token: str,
+    user: User | None,
+    redis,
+    *,
+    parsed_item: DetectedObjectItem | None = None,
+) -> ScanResponse:
+    item = parsed_item if parsed_item is not None else parse_selection_token(token, user)
     system = await fetch_system_settings()
     if system.maintenance_mode:
         raise ObjectSelectionError("MAINTENANCE_MODE", 503)

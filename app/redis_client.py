@@ -14,6 +14,9 @@ def get_redis_pool() -> aioredis.ConnectionPool:
             settings.REDIS_URL,
             decode_responses=True,
             max_connections=20,
+            socket_connect_timeout=2.0,
+            socket_timeout=3.0,
+            health_check_interval=30,
         )
     return _pool
 

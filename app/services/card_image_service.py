@@ -5,8 +5,10 @@ import io
 import logging
 import math
 import re
+import time
 import uuid
 import warnings
+from collections import OrderedDict
 from collections.abc import Coroutine
 from threading import BoundedSemaphore, Lock
 from typing import Any
@@ -25,9 +27,15 @@ from app.services.sticker_service import StickerError, sticker
 logger = logging.getLogger(__name__)
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
+MAX_URL_CACHE_SIZE = 2048
+STICKER_WAIT_TIMEOUT = 2.0
+MAX_STICKER_WAITERS = 2
 _client = None
 _client_lock = Lock()
+_url_cache: OrderedDict[tuple[int, str, str, str], tuple[str, float]] = OrderedDict()
+_url_cache_lock = Lock()
 _sticker_gate = BoundedSemaphore(1)
+_sticker_semaphores: dict[asyncio.AbstractEventLoop, tuple[asyncio.Semaphore, list[int]]] = {}
 _image_operations: set[asyncio.Task] = set()
 CLEANUP_RETRY_DELAY = 0.1
 
@@ -85,6 +93,17 @@ def close_storage_client() -> None:
         if _client is not None:
             _client.close()
             _client = None
+    with _url_cache_lock:
+        _url_cache.clear()
+
+
+def _evict_cached_url(image_key: str | None) -> None:
+    if not image_key:
+        return
+    with _url_cache_lock:
+        stale = [key for key in _url_cache if key[3] == image_key]
+        for key in stale:
+            _url_cache.pop(key, None)
 
 
 def owned_image_key(card: UserFlashcard) -> bool:
@@ -118,8 +137,6 @@ def _prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "ph
             with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as source:
                 if source.width * source.height > MAX_IMAGE_PIXELS:
                     raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413)
-                source.verify()
-            with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as source:
                 source.load()
                 # Rekognition corrects JPEG EXIF coordinates, but leaves PNG coordinates raw.
                 image = ImageOps.exif_transpose(source) if source.format == "JPEG" else source
@@ -137,7 +154,7 @@ def _prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "ph
                     except StickerError as exc:
                         raise CardImageError(str(exc), 503 if "MODEL" in str(exc) else 422) from exc
                     output = io.BytesIO()
-                    result.save(output, format="PNG", optimize=True)
+                    result.save(output, format="PNG", compress_level=6)
                     return output.getvalue()
                 image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
                 # A new pixel canvas carries no EXIF/GPS, XMP, comments or ICC data.
@@ -161,25 +178,70 @@ def _prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "ph
 def _signed_url(card: UserFlashcard) -> str:
     if not owned_image_key(card):
         raise CardImageError("IMAGE_NOT_AVAILABLE", 404)
+    assert card.image_key is not None
+    client = _s3_client()
+    cache_key = (
+        id(client),
+        settings.S3_IMAGE_BUCKET,
+        settings.S3_IMAGE_ENDPOINT_URL,
+        card.image_key,
+    )
+    now = time.monotonic()
+    with _url_cache_lock:
+        cached = _url_cache.get(cache_key)
+        if cached is not None and cached[1] > now:
+            _url_cache.move_to_end(cache_key)
+            return cached[0]
+        if cached is not None:
+            _url_cache.pop(cache_key, None)
     try:
-        return _s3_client().generate_presigned_url(
+        url = client.generate_presigned_url(
             "get_object",
             Params={"Bucket": settings.S3_IMAGE_BUCKET, "Key": card.image_key},
             ExpiresIn=settings.S3_IMAGE_URL_TTL_SECONDS,
         )
     except (BotoCoreError, ClientError) as exc:
         raise CardImageError("IMAGE_STORAGE_UNAVAILABLE", 503) from exc
+    reuse_window = max(30.0, settings.S3_IMAGE_URL_TTL_SECONDS * 0.75)
+    with _url_cache_lock:
+        _url_cache[cache_key] = (url, now + reuse_window)
+        _url_cache.move_to_end(cache_key)
+        while len(_url_cache) > MAX_URL_CACHE_SIZE:
+            _url_cache.popitem(last=False)
+    return url
 
 
 async def card_image_urls(cards: list[UserFlashcard]) -> dict[uuid.UUID, str]:
     if not settings.S3_IMAGE_BUCKET or not any(card.image_key for card in cards):
         return {}
+    owned = [card for card in cards if owned_image_key(card)]
+    if not owned:
+        return {}
+    if _client is not None:
+        now = time.monotonic()
+        urls: dict[uuid.UUID, str] = {}
+        all_cached = True
+        with _url_cache_lock:
+            for card in owned:
+                assert card.image_key is not None
+                key = (
+                    id(_client),
+                    settings.S3_IMAGE_BUCKET,
+                    settings.S3_IMAGE_ENDPOINT_URL,
+                    card.image_key,
+                )
+                cached = _url_cache.get(key)
+                if cached is None or cached[1] <= now:
+                    all_cached = False
+                    break
+                _url_cache.move_to_end(key)
+                urls[card.id] = cached[0]
+        if all_cached:
+            return urls
 
     def sign():
         urls = {}
-        for card in cards:
-            if not owned_image_key(card):
-                continue
+        for card in owned:
             try:
                 urls[card.id] = _signed_url(card)
             except CardImageError:
@@ -249,6 +311,7 @@ def _delete_object(card: UserFlashcard) -> None:
 async def _cleanup(card: UserFlashcard) -> None:
     if not owned_image_key(card):
         return
+    _evict_cached_url(card.image_key)
     for attempt in range(3):
         try:
             await asyncio.to_thread(_delete_object, card)
@@ -321,6 +384,28 @@ async def _replace_image(card: UserFlashcard, content: bytes, style: str) -> Car
     return CardImageResponse(image_url=urls.get(updated.id), has_image=True, image_style=style)
 
 
+async def _prepare_image_bounded(
+    data: bytes, crop: CropBox | None = None, *, style: str = "photo"
+) -> bytes:
+    if style != "sticker":
+        return await asyncio.to_thread(prepare_image, data, crop, style=style)
+    loop = asyncio.get_running_loop()
+    sem, waiters = _sticker_semaphores.setdefault(loop, (asyncio.Semaphore(1), [0]))
+    if sem.locked() and waiters[0] >= MAX_STICKER_WAITERS:
+        raise CardImageError("STICKER_BUSY", 429)
+    waiters[0] += 1
+    try:
+        await asyncio.wait_for(sem.acquire(), timeout=STICKER_WAIT_TIMEOUT)
+    except TimeoutError as exc:
+        raise CardImageError("STICKER_BUSY", 429) from exc
+    finally:
+        waiters[0] -= 1
+    try:
+        return await asyncio.to_thread(prepare_image, data, crop, style=style)
+    finally:
+        sem.release()
+
+
 async def set_card_image(
     user_id: uuid.UUID,
     card_id: uuid.UUID,
@@ -332,7 +417,7 @@ async def set_card_image(
     card = await _owned_card(user_id, card_id)
     if not settings.S3_IMAGE_BUCKET:
         raise CardImageError("IMAGE_STORAGE_NOT_CONFIGURED", 503)
-    content = await asyncio.to_thread(prepare_image, data, crop, style=style)
+    content = await _prepare_image_bounded(data, crop, style=style)
     return await _protected(_replace_image(card, content, style))
 
 

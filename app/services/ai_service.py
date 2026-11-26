@@ -4,8 +4,9 @@ import asyncio
 import base64
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
 from threading import Lock
 from typing import Annotated
 
@@ -21,9 +22,9 @@ logger = logging.getLogger(__name__)
 
 # Boto3 Client Config với adaptive retries (xử lý lỗi transient ở tầng AWS: throttle, timeout...)
 _BOTO_CONFIG = Config(
-    retries={"max_attempts": 3, "mode": "adaptive"},
-    read_timeout=30,
-    connect_timeout=10,
+    retries={"max_attempts": 2, "mode": "adaptive"},
+    read_timeout=15,
+    connect_timeout=5,
 )
 
 
@@ -51,6 +52,20 @@ def _get_bedrock_session() -> boto3.Session:
 # Create clients under a lock: a boto3 Session must not be used concurrently.
 _client_lock = Lock()
 _clients: dict[str, object] = {}
+_aws_executor: ThreadPoolExecutor | None = None
+
+
+def _get_aws_executor() -> ThreadPoolExecutor:
+    global _aws_executor
+    with _client_lock:
+        if _aws_executor is None:
+            _aws_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="aws-io")
+        return _aws_executor
+
+
+async def _run_aws(func, *args, **kwargs):
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_get_aws_executor(), partial(func, *args, **kwargs))
 
 
 def _get_aws_client(service: str, *, bedrock: bool = False):
@@ -63,10 +78,15 @@ def _get_aws_client(service: str, *, bedrock: bool = False):
 
 
 def close_aws_clients() -> None:
+    global _aws_executor
     with _client_lock:
+        executor = _aws_executor
+        _aws_executor = None
         for client in _clients.values():
             client.close()
         _clients.clear()
+    if executor is not None:
+        executor.shutdown(wait=False)
 
 
 def _get_rekognition_client():
@@ -102,6 +122,7 @@ class BoundingBox:
     height: float
     left: float
     top: float
+    confidence: float | None = None
 
 
 @dataclass
@@ -150,15 +171,23 @@ _CONTEXT_LABELS = frozenset(
 
 
 def _sync_detect_labels(
-    image_bytes: bytes, max_labels: int = settings.REKOGNITION_MAX_LABELS
+    image_bytes: bytes,
+    max_labels: int = settings.REKOGNITION_MAX_LABELS,
+    *,
+    min_confidence: float | None = None,
 ) -> VisionResult:
     client = _get_rekognition_client()
     safe_max = max(1, min(max_labels, 50))
+    effective_min = (
+        settings.REKOGNITION_MIN_CONFIDENCE
+        if min_confidence is None
+        else max(0.0, min(100.0, min_confidence))
+    )
     try:
         response = client.detect_labels(
             Image={"Bytes": image_bytes},
             MaxLabels=max(safe_max, settings.REKOGNITION_CANDIDATE_LIMIT),
-            MinConfidence=settings.REKOGNITION_MIN_CONFIDENCE,
+            MinConfidence=effective_min,
         )
     except ClientError as exc:
         logger.error("rekognition_failed: %s", exc)
@@ -183,13 +212,15 @@ def _sync_detect_labels(
         boxes = []
         for instance in instances:
             raw_box = instance.get("BoundingBox", {})
-            if instance.get("Confidence", lbl["Confidence"]) < settings.REKOGNITION_MIN_CONFIDENCE:
+            inst_conf = float(instance.get("Confidence", lbl["Confidence"]))
+            if inst_conf < effective_min:
                 continue
             candidate = BoundingBox(
                 width=round(raw_box.get("Width", 0.0), 4),
                 height=round(raw_box.get("Height", 0.0), 4),
                 left=round(raw_box.get("Left", 0.0), 4),
                 top=round(raw_box.get("Top", 0.0), 4),
+                confidence=inst_conf,
             )
             if (
                 0 < candidate.width <= 1
@@ -254,9 +285,14 @@ def _sync_detect_labels(
 
 
 async def detect_image_labels(
-    image_bytes: bytes, max_labels: int = settings.REKOGNITION_MAX_LABELS
+    image_bytes: bytes,
+    max_labels: int = settings.REKOGNITION_MAX_LABELS,
+    *,
+    min_confidence: float | None = None,
 ) -> VisionResult:
-    return await asyncio.to_thread(_sync_detect_labels, image_bytes, max_labels)
+    return await _run_aws(
+        _sync_detect_labels, image_bytes, max_labels, min_confidence=min_confidence
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -357,7 +393,7 @@ def _sync_generate_content(keyword: str) -> GeneratedFlashcard:
 
 
 async def generate_flashcard_content(keyword: str) -> GeneratedFlashcard:
-    return await asyncio.to_thread(_sync_generate_content, keyword)
+    return await _run_aws(_sync_generate_content, keyword)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -410,7 +446,7 @@ async def synthesize_speech(
     voice_id: str | None = None,
     engine: str | None = None,
 ) -> str:
-    return await asyncio.to_thread(_sync_synthesize_speech, text, voice_id, engine)
+    return await _run_aws(_sync_synthesize_speech, text, voice_id, engine)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -464,4 +500,4 @@ def _sync_fallback_keyword(description: str) -> str | None:
 
 
 async def fallback_keyword_from_context(description: str) -> str | None:
-    return await asyncio.to_thread(_sync_fallback_keyword, description)
+    return await _run_aws(_sync_fallback_keyword, description)

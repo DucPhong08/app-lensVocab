@@ -225,3 +225,209 @@ class OptimizationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.json()["message"], "VALIDATION_ERROR")
         finally:
             app.dependency_overrides.clear()
+
+    async def test_global_flashcard_unique_keyword_index_is_preserved_in_beanie(self):
+        from beanie.odm.settings.document import DocumentSettings
+        from beanie.odm.utils.init import Initializer
+
+        from app.models.flashcard import GlobalFlashcard, UserFlashcard
+
+        coll = MagicMock()
+        coll.index_information = AsyncMock(return_value={})
+        coll.create_indexes = AsyncMock(return_value=["keyword_1"])
+        init = object.__new__(Initializer)
+        init.inited_classes = []
+        GlobalFlashcard._document_settings = DocumentSettings.model_validate(
+            {"indexes": [], "merge_indexes": False}
+        )
+        with patch.object(GlobalFlashcard, "get_motor_collection", return_value=coll):
+            await init.init_indexes(GlobalFlashcard)
+        models = coll.create_indexes.call_args.args[0]
+        self.assertEqual(len(models), 1)
+        self.assertEqual(dict(models[0].document["key"]), {"keyword": 1})
+        self.assertTrue(models[0].document.get("unique"))
+
+        index_keys = [
+            list(idx.document["key"].items())
+            for idx in UserFlashcard.Settings.indexes
+            if hasattr(idx, "document")
+        ]
+        self.assertIn([("user_id", 1), ("added_at", -1), ("_id", 1)], index_keys)
+        self.assertIn(
+            [("user_id", 1), ("status", 1), ("next_review_date", 1), ("_id", 1)], index_keys
+        )
+
+    async def test_presigned_url_is_cached_and_evicted_on_cleanup(self):
+        from app.models.flashcard import UserFlashcard
+        from app.services import card_image_service as images
+
+        card = UserFlashcard.model_construct(user_id=uuid.uuid4())
+        card.image_key = f"user-images/{card.user_id.hex}/{card.id.hex}/{uuid.uuid4().hex}.png"
+        storage = MagicMock()
+        calls = 0
+
+        def sign(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return f"https://private.example/signed-{calls}"
+
+        storage.generate_presigned_url.side_effect = sign
+        images.close_storage_client()
+        try:
+            with (
+                patch.object(images.settings, "S3_IMAGE_BUCKET", "fixture-bucket"),
+                patch.object(images.settings, "S3_IMAGE_ENDPOINT_URL", ""),
+                patch.object(images, "_client", storage),
+                patch.object(images, "_s3_client", return_value=storage),
+            ):
+                first = await images.card_image_urls([card])
+                second = await images.card_image_urls([card])
+                self.assertEqual(first[card.id], second[card.id])
+                self.assertEqual(calls, 1)
+                await images._cleanup(card)
+                third = await images.card_image_urls([card])
+                self.assertEqual(calls, 2)
+                self.assertNotEqual(first[card.id], third[card.id])
+        finally:
+            images.close_storage_client()
+
+    async def test_concurrent_sticker_saves_queue_gracefully_instead_of_immediate_429(self):
+        import asyncio
+        import time
+        from types import SimpleNamespace
+
+        from app.models.flashcard import UserFlashcard
+        from app.services import card_image_service as images
+
+        card_a = UserFlashcard.model_construct(user_id=uuid.uuid4())
+        card_b = UserFlashcard.model_construct(user_id=uuid.uuid4())
+        storage = MagicMock()
+        storage.generate_presigned_url.return_value = "https://private.example/sticker"
+        query = MagicMock()
+        query.update = AsyncMock(return_value=SimpleNamespace(matched_count=1))
+
+        def slow_prepare(data, crop=None, *, style="photo"):
+            self.assertTrue(images._sticker_gate.acquire(blocking=False))
+            try:
+                time.sleep(0.04)
+                return b"png-bytes"
+            finally:
+                images._sticker_gate.release()
+
+        with (
+            patch.object(images.settings, "S3_IMAGE_BUCKET", "fixture-bucket"),
+            patch.object(images.settings, "S3_IMAGE_ENDPOINT_URL", ""),
+            patch.object(images, "_s3_client", return_value=storage),
+            patch.object(images, "prepare_image", side_effect=slow_prepare),
+            patch.object(
+                images,
+                "_owned_card",
+                AsyncMock(side_effect=[card_a, card_b]),
+            ),
+            patch.object(UserFlashcard, "find_one", return_value=query),
+        ):
+            res_a, res_b = await asyncio.gather(
+                images.set_card_image(card_a.user_id, card_a.id, b"img1", style="sticker"),
+                images.set_card_image(card_b.user_id, card_b.id, b"img2", style="sticker"),
+            )
+        self.assertTrue(res_a.has_image)
+        self.assertTrue(res_b.has_image)
+
+    def test_google_jwks_response_is_cached_by_max_age_and_malformed_tokens_fail_fast(self):
+        import json
+        from types import SimpleNamespace
+
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from jose import jwt
+
+        from app.services import google_auth_service as google
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        private = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        public = (
+            key.public_key()
+            .public_bytes(
+                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+            .decode()
+        )
+        import time
+
+        token = jwt.encode(
+            {
+                "iss": "https://accounts.google.com",
+                "aud": "cached-client",
+                "sub": "sub-123",
+                "iat": int(time.time()),
+                "exp": int(time.time()) + 300,
+            },
+            private,
+            algorithm="RS256",
+            headers={"kid": "k1"},
+        )
+        google.close_google_session()
+        try:
+            with (
+                patch.object(google.settings, "GOOGLE_WEB_CLIENT_ID", "cached-client"),
+                patch.object(google, "Request") as transport,
+            ):
+                with self.assertRaisesRegex(google.GoogleAuthError, "GOOGLE_TOKEN_INVALID"):
+                    google._verify_google_token("not-a-jwt")
+                transport.assert_not_called()
+
+                transport.return_value.return_value = SimpleNamespace(
+                    status=200,
+                    headers={"Cache-Control": "public, max-age=3600"},
+                    data=json.dumps({"k1": public}).encode(),
+                )
+                first = google._verify_google_token(token)
+                second = google._verify_google_token(token)
+                self.assertEqual(first.subject, "sub-123")
+                self.assertEqual(second.subject, "sub-123")
+                self.assertEqual(transport.return_value.call_count, 1)
+        finally:
+            google.close_google_session()
+
+    async def test_me_displays_reset_daily_quota_on_new_utc_day_and_mongo_outage_returns_503(self):
+        from datetime import UTC, datetime, timedelta
+
+        today = datetime.now(UTC).date()
+        stale_user = User.model_construct(
+            id=uuid.uuid4(),
+            account_tier=AccountTier.FREE,
+            daily_quota_left=0,
+            quota_reset_date=today - timedelta(days=1),
+        )
+        sys_cfg = SystemSetting.model_construct(free_daily_quota=12)
+        app.dependency_overrides[get_current_user] = lambda: stale_user
+        try:
+            with patch(
+                "app.services.user_service.fetch_system_settings", AsyncMock(return_value=sys_cfg)
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    me = await client.get("/auth/me")
+                    self.assertEqual(me.status_code, 200)
+                    self.assertEqual(me.json()["daily_quota_left"], 12)
+        finally:
+            app.dependency_overrides.clear()
+
+        with (
+            patch("app.dependencies.auth.decode_access_token", return_value=str(uuid.uuid4())),
+            patch.object(User, "get", AsyncMock(side_effect=AutoReconnect("atlas-unreachable"))),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                outage = await client.get(
+                    "/auth/me", headers={"Authorization": "Bearer valid-format"}
+                )
+                self.assertEqual(outage.status_code, 503)
+                self.assertEqual(outage.json()["detail"], "DATABASE_UNAVAILABLE")
+                self.assertNotIn("AutoReconnect", outage.text)

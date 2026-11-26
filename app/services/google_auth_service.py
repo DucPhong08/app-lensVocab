@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
+import time
 import uuid
 from dataclasses import dataclass
-from functools import partial
+from typing import Any
 
 import requests
 from google.auth import exceptions
@@ -16,6 +18,64 @@ from app.config import settings
 from app.models.user import User
 from app.schemas.auth import _EMAIL_PATTERN
 from app.services.auth_service import UserInactiveError
+
+_MAX_AGE_RE = re.compile(r"max-age=(\d+)")
+_MAX_CERT_TTL_SECONDS = 21600
+_http_lock = threading.Lock()
+_http_session: requests.Session | None = None
+_cert_cache: dict[tuple[int, str], tuple[Any, float]] = {}
+
+
+def _get_google_session() -> requests.Session:
+    global _http_session
+    with _http_lock:
+        if _http_session is None:
+            _http_session = requests.Session()
+        return _http_session
+
+
+def close_google_session() -> None:
+    global _http_session
+    with _http_lock:
+        session = _http_session
+        _http_session = None
+        _cert_cache.clear()
+    if session is not None:
+        session.close()
+
+
+def _parse_cache_ttl(response: Any) -> int:
+    headers = getattr(response, "headers", None)
+    if not headers or not hasattr(headers, "get"):
+        return 0
+    control = headers.get("Cache-Control") or headers.get("cache-control") or ""
+    if "no-store" in control or "no-cache" in control:
+        return 0
+    match = _MAX_AGE_RE.search(control)
+    return min(int(match.group(1)), _MAX_CERT_TTL_SECONDS) if match else 0
+
+
+def _cached_transport(base_request: Any):
+    transport_id = id(Request)
+
+    def fetch(url: str, method: str = "GET", **kwargs):
+        kwargs.setdefault("timeout", 5)
+        if method.upper() == "GET":
+            cache_key = (transport_id, url)
+            now = time.monotonic()
+            with _http_lock:
+                cached = _cert_cache.get(cache_key)
+                if cached is not None and cached[1] > now:
+                    return cached[0]
+            response = base_request(url, method=method, **kwargs)
+            ttl = _parse_cache_ttl(response) if getattr(response, "status", 0) == 200 else 0
+            if ttl > 0:
+                with _http_lock:
+                    _cert_cache[cache_key] = (response, time.monotonic() + ttl)
+            return response
+        return base_request(url, method=method, **kwargs)
+
+    return fetch
 
 
 class GoogleAuthError(Exception):
@@ -35,11 +95,11 @@ def _verify_google_token(token: str) -> GoogleIdentity:
     audience = settings.GOOGLE_WEB_CLIENT_ID.strip()
     if not audience:
         raise GoogleAuthError("GOOGLE_AUTH_NOT_CONFIGURED", 503)
+    if not isinstance(token, str) or token.count(".") != 2:
+        raise GoogleAuthError("GOOGLE_TOKEN_INVALID")
     try:
-        with requests.Session() as session:
-            claims = id_token.verify_oauth2_token(
-                token, partial(Request(session=session), timeout=5), audience=audience
-            )
+        transport = _cached_transport(Request(session=_get_google_session()))
+        claims = id_token.verify_oauth2_token(token, transport, audience=audience)
     except exceptions.TransportError as exc:
         raise GoogleAuthError("GOOGLE_AUTH_UNAVAILABLE", 503) from exc
     except (ValueError, exceptions.GoogleAuthError) as exc:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from app.config import settings
 from app.models.setting import SystemSetting
 from app.models.user import User
 from app.schemas.vision import BoundingBoxSchema, ScanResponse
@@ -32,7 +33,15 @@ async def _analyze_image(
     image_bytes: bytes, user: User | None, system_settings: SystemSetting
 ) -> ScanResponse:
     options = scan_settings(user, system_settings)
-    result = await detect_image_labels(image_bytes, max_labels=options.max_detected_objects)
+    threshold_pct = options.confidence_threshold * 100
+    if threshold_pct < settings.REKOGNITION_MIN_CONFIDENCE:
+        result = await detect_image_labels(
+            image_bytes,
+            max_labels=options.max_detected_objects,
+            min_confidence=threshold_pct,
+        )
+    else:
+        result = await detect_image_labels(image_bytes, max_labels=options.max_detected_objects)
     objects = scan_objects(result, options, user)
     analysis = await evaluate_vision_result(
         keyword=result.top_label,
@@ -122,7 +131,7 @@ async def execute_vision_stream(
         logger.error("aws_stream_rekognition_failed: %s", exc)
         yield _format_sse(
             "error",
-            {"step": "ERROR", "detail": f"AWS_ERROR: {exc.__class__.__name__}"},
+            {"step": "ERROR", "detail": "AWS_VISION_UNAVAILABLE"},
         )
         return
 

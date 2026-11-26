@@ -8,8 +8,12 @@ ENV PYTHONUNBUFFERED=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
+COPY scripts/download_sticker_model.py scripts/download_sticker_model.py
 RUN python scripts/download_sticker_model.py
+
+RUN useradd --create-home --shell /usr/sbin/nologin appuser
+COPY --chown=appuser:appuser . .
+USER appuser
 
 EXPOSE 8000
 

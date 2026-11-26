@@ -108,3 +108,26 @@ async def consume_guest_quota(
                 outcome, "GUEST_SCAN_UNAVAILABLE"
             )
         )
+
+
+_GUEST_SELECTION_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+if count > tonumber(ARGV[1]) then return 1 end
+return 0
+"""
+GUEST_SELECTION_PER_MINUTE = 30
+GUEST_SELECTION_WINDOW_SECONDS = 60
+
+
+async def consume_guest_selection_quota(request: Request, redis: Redis) -> None:
+    address_hash = hashlib.sha256(client_ip(request).encode("ascii")).hexdigest()
+    outcome = await cast(Any, redis).eval(
+        _GUEST_SELECTION_SCRIPT,
+        1,
+        f"guest:select:burst:{address_hash}",
+        GUEST_SELECTION_PER_MINUTE,
+        GUEST_SELECTION_WINDOW_SECONDS,
+    )
+    if outcome:
+        raise GuestScanLimitError("GUEST_SLOW_DOWN")

@@ -11,14 +11,22 @@ from app.models.user import User
 from app.redis_client import get_redis
 from app.schemas.vision import ScanResponse, SelectObjectRequest
 from app.services.ai_service import BedrockOutputError
-from app.services.guest_quota_service import GuestScanLimitError, consume_guest_quota
+from app.services.guest_quota_service import (
+    GuestScanLimitError,
+    consume_guest_quota,
+    consume_guest_selection_quota,
+)
 from app.services.quota_service import (
     MaintenanceModeError,
     QuotaExceededError,
     check_and_consume_quota,
 )
 from app.services.system_setting_service import fetch_system_settings
-from app.services.vision_selection_service import ObjectSelectionError, select_object
+from app.services.vision_selection_service import (
+    ObjectSelectionError,
+    parse_selection_token,
+    select_object,
+)
 from app.services.vision_service import _format_sse, execute_vision_scan, execute_vision_stream
 
 logger = logging.getLogger(__name__)
@@ -139,9 +147,15 @@ async def scan_image_stream(
     )
 
 
-async def object_response(body: SelectObjectRequest, user: User | None) -> ScanResponse:
+async def object_response(
+    body: SelectObjectRequest, user: User | None, *, request: Request | None = None
+) -> ScanResponse:
     try:
-        return await select_object(body.selection_token, user, get_redis())
+        parsed = parse_selection_token(body.selection_token, user)
+        redis = get_redis()
+        if user is None and request is not None:
+            await consume_guest_selection_quota(request, redis)
+        return await select_object(body.selection_token, user, redis, parsed_item=parsed)
     except ObjectSelectionError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     except _SCAN_ERRORS as exc:
@@ -154,5 +168,5 @@ async def select_scan_object(body: SelectObjectRequest, user: User = Depends(get
 
 
 @router.post("/objects/select/guest", response_model=ScanResponse)
-async def select_guest_object(body: SelectObjectRequest):
-    return await object_response(body, None)
+async def select_guest_object(request: Request, body: SelectObjectRequest):
+    return await object_response(body, None, request=request)

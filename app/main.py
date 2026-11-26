@@ -10,6 +10,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pymongo.errors import PyMongoError
 
 from app.bootstrap import setup_beanie
 from app.database import close_motor_client, get_motor_client
@@ -29,11 +30,13 @@ async def lifespan(app: FastAPI):
         from app.services.ai_service import close_aws_clients
         from app.services.cache_service import finish_generation
         from app.services.card_image_service import close_storage_client, finish_image_operations
+        from app.services.google_auth_service import close_google_session
 
         await finish_image_operations()
         await finish_generation()
         close_storage_client()
         close_aws_clients()
+        close_google_session()
         await close_redis_pool()
         close_motor_client()
 
@@ -52,7 +55,7 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -108,6 +111,20 @@ def create_app() -> FastAPI:
             },
         )
 
+    @app.exception_handler(PyMongoError)
+    async def database_exception_handler(request: Request, exc: PyMongoError):
+        logger.error("database_unavailable type=%s", type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status_code": 503,
+                "message": "DATABASE_UNAVAILABLE",
+                "error": "Service Unavailable",
+                "data": None,
+                "detail": "DATABASE_UNAVAILABLE",
+            },
+        )
+
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception):
         logger.exception("unhandled_server_exception: %s", exc)
@@ -116,7 +133,7 @@ def create_app() -> FastAPI:
             content={
                 "status_code": 500,
                 "message": "INTERNAL_SERVER_ERROR",
-                "error": exc.__class__.__name__,
+                "error": "Internal Server Error",
                 "data": None,
                 "detail": "INTERNAL_SERVER_ERROR",
             },

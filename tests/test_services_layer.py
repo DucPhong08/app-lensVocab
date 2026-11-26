@@ -65,9 +65,9 @@ class TestServicesLayer(unittest.IsolatedAsyncioTestCase):
     @patch.object(UserFlashcard, "find_one", new_callable=AsyncMock)
     @patch.object(UserFlashcard, "insert", new_callable=AsyncMock)
     async def test_confirm_card_creates_user_card(
-        self, mock_insert, mock_find_one, mock_save_global
+        self, mock_insert, mock_user_find_one, mock_global_find_one
     ):
-        mock_find_one.return_value = None
+        mock_user_find_one.return_value = None
         global_card = GlobalFlashcard.model_construct(
             id=uuid.uuid4(),
             keyword="keyboard",
@@ -78,17 +78,10 @@ class TestServicesLayer(unittest.IsolatedAsyncioTestCase):
             related_words=["mouse"],
             audio_base64="YXVkaW8=",
         )
-        mock_save_global.return_value = global_card
+        mock_global_find_one.return_value = global_card
 
         mock_redis = AsyncMock()
-        req = ConfirmFlashcardRequest(
-            keyword="keyboard",
-            pronunciation="/ˈkiːbɔːrd/",
-            meaning_vi="bàn phím",
-            example_1="Type on keyboard.",
-            example_2="Wireless keyboard.",
-            related_words=["mouse"],
-        )
+        req = ConfirmFlashcardRequest(keyword="keyboard")
 
         res = await confirm_card(self.user_id, req, mock_redis)
         self.assertEqual(res.keyword, "keyboard")
@@ -96,6 +89,49 @@ class TestServicesLayer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.audio_base64, global_card.audio_base64)
         self.assertEqual(res.status, FlashcardStatus.CONFIRMED)
         mock_insert.assert_called_once()
+
+    async def test_confirm_card_persists_redis_draft_and_handles_race(self):
+        from pymongo.errors import DuplicateKeyError
+
+        from app.services import cache_service
+        from app.services.cache_service import FlashcardPayload
+
+        draft = FlashcardPayload(
+            keyword="lamp",
+            pronunciation="/læmp/",
+            meaning_vi="cái đèn",
+            example_1="Turn on the lamp.",
+            example_2="A desk lamp.",
+            related_words=["light"],
+            audio_base64="YXVkaW8=",
+            source="bedrock",
+            is_draft=True,
+        )
+        winner = GlobalFlashcard.model_construct(
+            id=uuid.uuid4(),
+            keyword="lamp",
+            pronunciation="/læmp/",
+            meaning_vi="cái đèn",
+            example_1="Turn on the lamp.",
+            example_2="A desk lamp.",
+            related_words=["light"],
+            audio_base64="YXVkaW8=",
+        )
+        redis = AsyncMock()
+        with (
+            patch.object(GlobalFlashcard, "find_one", AsyncMock(side_effect=[None, None, winner])),
+            patch.object(
+                GlobalFlashcard, "insert", AsyncMock(side_effect=DuplicateKeyError("race"))
+            ),
+            patch.object(cache_service, "_save_to_redis", AsyncMock()) as sync_redis,
+            patch("app.services.flashcard_service._get_from_redis", AsyncMock(return_value=draft)),
+            patch.object(UserFlashcard, "find_one", AsyncMock(return_value=None)),
+            patch.object(UserFlashcard, "insert", AsyncMock()),
+        ):
+            res = await confirm_card(self.user_id, ConfirmFlashcardRequest(keyword="Lamp"), redis)
+        self.assertEqual(res.global_flashcard_id, winner.id)
+        self.assertEqual(res.keyword, "lamp")
+        sync_redis.assert_awaited_once()
 
     # ── 3. Review Service Tests ──────────────────────────────────────────────
     @patch.object(UserFlashcard, "get", new_callable=AsyncMock)

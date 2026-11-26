@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from pymongo.errors import DuplicateKeyError
@@ -55,7 +56,7 @@ async def confirm_card(
             interval=1,
             repetitions=0,
             efactor=_DEFAULT_EFACTOR,
-            next_review_date=date.today(),
+            next_review_date=datetime.now(UTC).date(),
             total_reviews=0,
             added_at=datetime.now(UTC),
         )
@@ -102,13 +103,13 @@ async def list_card_page(
     if not 1 <= limit <= 100 or offset < 0:
         raise ValueError("Invalid pagination bounds")
     query = {"user_id": user_id}
-    total = await UserFlashcard.find(query).count()
-    user_cards = (
-        await UserFlashcard.find(query)
+    total, user_cards = await asyncio.gather(
+        UserFlashcard.find(query).count(),
+        UserFlashcard.find(query)
         .sort([("added_at", -1), ("_id", 1)])
         .skip(offset)
         .limit(limit)
-        .to_list()
+        .to_list(),
     )
     if not user_cards:
         return FlashcardPageResponse(items=[], total=total, next_offset=None)

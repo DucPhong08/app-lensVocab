@@ -280,7 +280,7 @@ class TestTodayQueueLimit(unittest.IsolatedAsyncioTestCase):
         ):
             result = await fetch_today_queue(self.make_user(goal=10))
 
-        due_query.sort.assert_called_once_with("next_review_date")
+        due_query.sort.assert_called_once_with([("next_review_date", 1), ("_id", 1)])
         due_query.limit.assert_called_once_with(2)
         due_query.to_list.assert_awaited_once_with()
         self.assertEqual([card.keyword for card in result], ["chair"])

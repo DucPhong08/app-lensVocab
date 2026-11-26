@@ -99,3 +99,11 @@ Kiểm chứng bản tối ưu: backend 186/186 test đạt (gồm 10 test Mongo
 - Chuẩn hóa ba enum sang StrEnum và generic SM-2 theo Python 3.12, xử lý hết 4 lỗi Ruff trước đó.
 
 Kiểm chứng: cổng QA backend chính thức đạt Ruff toàn repo và 200/200 test, gồm 10 test MongoDB local thật, không skip. UI đạt 90/90 test, TypeScript và ESLint không có lỗi. ESLint toàn UI còn 3 warning có sẵn ở bài test API và logic tạo review_id. npm audit còn 3 cảnh báo high có sẵn ở body-parser/launch-editor (công cụ React Native CLI) và zod (công cụ lint); thư viện cắt ảnh không bị báo trong kết quả audit. Không nâng các gói ngoài phạm vi thay đổi này. Android native crop/build đã kiểm tra ở lần tối ưu trước; iOS chưa build/chạy trên máy Mac.
+
+## Tối ưu hiệu năng, độ tin cậy và đa vật thể (26/11/2026)
+
+- Khôi phục ràng buộc `unique=True` trên `GlobalFlashcard.keyword` (xóa khai báo lặp không unique ở `Settings.indexes` bị Beanie ghi đè) và bổ sung 2 compound index chuẩn ESR trên `user_flashcards` cho phân trang kho từ `(user_id, added_at, _id)` cùng hàng đợi ôn tập `(user_id, status, next_review_date, _id)`.
+- Sửa lọc độ tin cậy riêng trên từng khung bao Rekognition (`BoundingBox.confidence`) và ưu tiên lấp đầy `max_detected_objects` bằng các vật thể có khung bao hợp lệ và đủ độ tin cậy trước nhãn bối cảnh, tránh đánh rơi instance thứ 2+ của vật thể thật.
+- Cache in-memory có trần cho Presigned URL theo `image_key` bất biến (tái sử dụng 75% TTL, tự xóa khi dọn ảnh) giúp ổn định URL cho cache ảnh phía mobile và giảm tải ký/tải lại từ B2.
+- Tối ưu CPU/RAM cho pipeline sticker: bật `ORT_ENABLE_ALL`, thu nhỏ ảnh trước khi chuyển hệ màu, thay `MaxFilter(17)` của PIL bằng phép giãn tách chiều trên NumPy (nhanh hơn ~10 lần, khớp từng pixel), dùng `compress_level=6` cho PNG và thêm hàng đợi `asyncio.Semaphore(1)` có thời gian chờ ngắn kèm `Retry-After: 2` trước khi từ chối `429 STICKER_BUSY`.
+- Cấu hình timeout tường minh cho Motor/Redis, chuẩn hóa lỗi `PyMongoError` sang `503 DATABASE_UNAVAILABLE`, cách ly `ThreadPoolExecutor` cho các lời gọi mạng AWS, cache chứng chỉ Google JWKS theo `Cache-Control: max-age`, bổ sung burst rate-limit cho `/vision/objects/select/guest`, đồng bộ mốc ngày UTC cho SM-2 và hiển thị đúng `daily_quota_left` sang ngày mới trên `/auth/me`.
