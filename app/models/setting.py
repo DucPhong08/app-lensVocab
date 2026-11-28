@@ -9,7 +9,7 @@ from pydantic import Field
 class SystemSetting(Document):
     id: str = Field(default="global_config")
     free_daily_quota: int = 10
-    premium_daily_quota: int = 200
+    premium_daily_quota: int = 50
     free_daily_review_cap: int = 15
     premium_daily_review_cap: int = 9999
     vision_confidence_threshold: float = 0.50

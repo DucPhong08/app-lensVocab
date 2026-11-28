@@ -2,18 +2,29 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
+import time
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from threading import Lock
+from typing import Any, Literal, cast
 
 from fastapi import Request
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from app.config import settings
 from app.models.setting import SystemSetting
 from app.services.system_setting_service import fetch_system_settings
 
+logger = logging.getLogger(__name__)
+
 
 class GuestScanLimitError(Exception):
+    pass
+
+
+class AuthRateLimitError(Exception):
     pass
 
 
@@ -131,3 +142,75 @@ async def consume_guest_selection_quota(request: Request, redis: Redis) -> None:
     )
     if outcome:
         raise GuestScanLimitError("GUEST_SLOW_DOWN")
+
+
+_AUTH_LIMITS: dict[str, tuple[int, int]] = {
+    "login": (15, 60),
+    "google": (15, 60),
+    "register": (10, 300),
+}
+_MAX_FALLBACK_IPS = 2048
+_REDIS_BACKOFF_SECONDS = 5.0
+_auth_fallback_lock = Lock()
+_auth_fallback_windows: OrderedDict[str, list[float]] = OrderedDict()
+_redis_down_until: float = 0.0
+
+
+def reset_auth_rate_limits() -> None:
+    global _redis_down_until
+    with _auth_fallback_lock:
+        _auth_fallback_windows.clear()
+        _redis_down_until = 0.0
+
+
+def _auth_client_hash(request: Request) -> str:
+    try:
+        identity = client_ip(request)
+    except GuestScanLimitError:
+        host = request.client.host if request.client else "unknown"
+        identity = f"local:{host}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def _consume_fallback_window(key: str, limit: int, window_seconds: int) -> None:
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _auth_fallback_lock:
+        timestamps = [ts for ts in _auth_fallback_windows.get(key, []) if ts > cutoff]
+        if len(timestamps) >= limit:
+            _auth_fallback_windows[key] = timestamps
+            _auth_fallback_windows.move_to_end(key)
+            raise AuthRateLimitError("TOO_MANY_AUTH_ATTEMPTS")
+        timestamps.append(now)
+        _auth_fallback_windows[key] = timestamps
+        _auth_fallback_windows.move_to_end(key)
+        while len(_auth_fallback_windows) > _MAX_FALLBACK_IPS:
+            _auth_fallback_windows.popitem(last=False)
+
+
+async def consume_auth_quota(
+    request: Request,
+    action: Literal["login", "register", "google"],
+    redis: Redis,
+) -> None:
+    global _redis_down_until
+    limit, window_seconds = _AUTH_LIMITS[action]
+    key = f"auth:rate:{action}:{_auth_client_hash(request)}"
+    if time.monotonic() < _redis_down_until:
+        _consume_fallback_window(key, limit, window_seconds)
+        return
+    try:
+        outcome = await cast(Any, redis).eval(
+            _GUEST_SELECTION_SCRIPT,
+            1,
+            key,
+            limit,
+            window_seconds,
+        )
+    except RedisError as exc:
+        _redis_down_until = time.monotonic() + _REDIS_BACKOFF_SECONDS
+        logger.debug("auth_rate_limit_redis_fallback type=%s", type(exc).__name__)
+        _consume_fallback_window(key, limit, window_seconds)
+        return
+    if outcome:
+        raise AuthRateLimitError("TOO_MANY_AUTH_ATTEMPTS")

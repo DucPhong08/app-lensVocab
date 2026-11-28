@@ -20,6 +20,7 @@ from app.services.quota_service import (
     MaintenanceModeError,
     QuotaExceededError,
     check_and_consume_quota,
+    refund_quota,
 )
 from app.services.system_setting_service import fetch_system_settings
 from app.services.vision_selection_service import (
@@ -103,14 +104,20 @@ async def scan_image(
 ) -> ScanResponse:
     image_bytes = await read_scan_image(file)
     redis = get_redis()
+    charged = False
+    system_settings = None
     try:
         system_settings = (await fetch_system_settings()).model_copy(deep=True)
         await check_and_consume_quota(current_user, redis, system_settings=system_settings)
+        charged = True
         return await execute_vision_scan(
             image_bytes, current_user, redis, system_settings=system_settings
         )
     except _SCAN_ERRORS as exc:
-        raise scan_http_error(exc) from exc
+        err = scan_http_error(exc)
+        if charged and err.status_code == 502:
+            await refund_quota(current_user, system_settings=system_settings)
+        raise err from exc
 
 
 @router.post("/scan/stream")
@@ -130,11 +137,17 @@ async def scan_image_stream(
             async for event in execute_vision_stream(
                 image_bytes, current_user, redis, system_settings=system_settings
             ):
+                if event.startswith("event: error\n") and "AWS_VISION_UNAVAILABLE" in event:
+                    await refund_quota(current_user, system_settings=system_settings)
                 yield event
         except _SCAN_ERRORS as exc:
-            yield _format_sse("error", {"step": "ERROR", "detail": scan_http_error(exc).detail})
+            err = scan_http_error(exc)
+            if err.status_code == 502:
+                await refund_quota(current_user, system_settings=system_settings)
+            yield _format_sse("error", {"step": "ERROR", "detail": err.detail})
         except Exception:
             logger.exception("scan_stream_failed")
+            await refund_quota(current_user, system_settings=system_settings)
             yield _format_sse("error", {"step": "ERROR", "detail": "INTERNAL_SERVER_ERROR"})
 
     return StreamingResponse(

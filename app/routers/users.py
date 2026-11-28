@@ -6,7 +6,7 @@ from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.schemas.user import UpdatePreferencesRequest, UserPreferencesResponse
 from app.services.tier_service import TierPolicyViolation
-from app.services.user_service import read_preferences, update_preferences
+from app.services.user_service import delete_account, read_preferences, update_preferences
 
 router = APIRouter()
 
@@ -36,3 +36,11 @@ async def update_my_preferences(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
         )
+
+
+@router.delete("/users/me")
+async def delete_my_account(
+    current_user: User = Depends(get_current_user),
+) -> dict[str, str]:
+    """Xóa tài khoản cá nhân và toàn bộ dữ liệu học tập liên quan (App Store / Google Play compliance)."""
+    return await delete_account(current_user)

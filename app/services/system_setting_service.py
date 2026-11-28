@@ -16,7 +16,7 @@ def _create_default_system_setting() -> SystemSetting:
     return SystemSetting.model_construct(
         id="global_config",
         free_daily_quota=settings.FREE_DAILY_QUOTA,
-        premium_daily_quota=200,
+        premium_daily_quota=50,
         free_daily_review_cap=settings.REVIEW_DAILY_CAP,
         premium_daily_review_cap=9999,
         vision_confidence_threshold=settings.VISION_CONFIDENCE_THRESHOLD,

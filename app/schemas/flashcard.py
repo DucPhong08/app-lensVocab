@@ -92,6 +92,15 @@ class CropBox(BaseModel):
         return self
 
 
+class FlashcardIdOnly(BaseModel):
+    id: uuid.UUID = Field(alias="_id")
+
+
+class DeleteFlashcardResponse(BaseModel):
+    deleted: bool = True
+    user_flashcard_id: uuid.UUID
+
+
 class CardImageResponse(BaseModel):
     image_url: str | None = None
     image_style: Literal["photo", "sticker"] = "photo"

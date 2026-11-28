@@ -14,6 +14,7 @@ from app.schemas.flashcard import (
     CardImageResponse,
     ConfirmFlashcardRequest,
     CropBox,
+    DeleteFlashcardResponse,
     FlashcardAudioResponse,
     FlashcardItemResponse,
     FlashcardPageResponse,
@@ -28,7 +29,9 @@ from app.services.card_image_service import (
 from app.services.flashcard_service import (
     CardAudioNotFoundError,
     DraftExpiredError,
+    FlashcardDeleteNotFoundError,
     confirm_card,
+    delete_card,
     get_card_audio,
     list_card_page,
     list_cards,
@@ -75,8 +78,25 @@ async def get_flashcard_page(
     current_user: User = Depends(get_current_user),
     limit: int = Query(30, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    q: str | None = Query(None, max_length=100),
+    review_filter: Literal["all", "new", "reviewed"] = Query("all", alias="filter"),
 ) -> FlashcardPageResponse:
+    if q is not None or review_filter != "all":
+        return await list_card_page(
+            current_user.id, limit=limit, offset=offset, q=q, review_filter=review_filter
+        )
     return await list_card_page(current_user.id, limit=limit, offset=offset)
+
+
+@router.delete("/flashcards/{user_flashcard_id}", response_model=DeleteFlashcardResponse)
+async def delete_user_flashcard(
+    user_flashcard_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+) -> DeleteFlashcardResponse:
+    try:
+        return await delete_card(current_user.id, user_flashcard_id)
+    except FlashcardDeleteNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/flashcards/{user_flashcard_id}/audio", response_model=FlashcardAudioResponse)

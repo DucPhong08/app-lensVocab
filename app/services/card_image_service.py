@@ -29,13 +29,17 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_URL_CACHE_SIZE = 2048
 STICKER_WAIT_TIMEOUT = 2.0
+PHOTO_WAIT_TIMEOUT = 3.0
 MAX_STICKER_WAITERS = 2
+MAX_PHOTO_WAITERS = 4
 _client = None
 _client_lock = Lock()
 _url_cache: OrderedDict[tuple[int, str, str, str], tuple[str, float]] = OrderedDict()
 _url_cache_lock = Lock()
 _sticker_gate = BoundedSemaphore(1)
+_photo_gate = BoundedSemaphore(2)
 _sticker_semaphores: dict[asyncio.AbstractEventLoop, tuple[asyncio.Semaphore, list[int]]] = {}
+_photo_semaphores: dict[asyncio.AbstractEventLoop, tuple[asyncio.Semaphore, list[int]]] = {}
 _image_operations: set[asyncio.Task] = set()
 CLEANUP_RETRY_DELAY = 0.1
 
@@ -116,7 +120,12 @@ def owned_image_key(card: UserFlashcard) -> bool:
 
 def prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "photo") -> bytes:
     if style != "sticker":
-        return _prepare_image(data, crop, style=style)
+        if not _photo_gate.acquire(blocking=False):
+            raise CardImageError("IMAGE_PROCESSING_BUSY", 429)
+        try:
+            return _prepare_image(data, crop, style=style)
+        finally:
+            _photo_gate.release()
     # Bound the entire decode/inference/encode job, including cancelled requests.
     if not _sticker_gate.acquire(blocking=False):
         raise CardImageError("STICKER_BUSY", 429)
@@ -322,6 +331,9 @@ async def _cleanup(card: UserFlashcard) -> None:
     logger.warning("card_image_cleanup_failed attempts=3 card_id=%s", card.id)
 
 
+cleanup_card_image = _cleanup
+
+
 async def _protected(operation: Coroutine[Any, Any, CardImageResponse]) -> CardImageResponse:
     # Keep the whole storage/DB operation alive when its HTTP caller disconnects.
     task = asyncio.create_task(operation)
@@ -387,17 +399,24 @@ async def _replace_image(card: UserFlashcard, content: bytes, style: str) -> Car
 async def _prepare_image_bounded(
     data: bytes, crop: CropBox | None = None, *, style: str = "photo"
 ) -> bytes:
-    if style != "sticker":
-        return await asyncio.to_thread(prepare_image, data, crop, style=style)
     loop = asyncio.get_running_loop()
-    sem, waiters = _sticker_semaphores.setdefault(loop, (asyncio.Semaphore(1), [0]))
-    if sem.locked() and waiters[0] >= MAX_STICKER_WAITERS:
-        raise CardImageError("STICKER_BUSY", 429)
+    if style != "sticker":
+        sem, waiters = _photo_semaphores.setdefault(loop, (asyncio.Semaphore(2), [0]))
+        max_waiters, timeout, err_code = (
+            MAX_PHOTO_WAITERS,
+            PHOTO_WAIT_TIMEOUT,
+            "IMAGE_PROCESSING_BUSY",
+        )
+    else:
+        sem, waiters = _sticker_semaphores.setdefault(loop, (asyncio.Semaphore(1), [0]))
+        max_waiters, timeout, err_code = MAX_STICKER_WAITERS, STICKER_WAIT_TIMEOUT, "STICKER_BUSY"
+    if sem.locked() and waiters[0] >= max_waiters:
+        raise CardImageError(err_code, 429)
     waiters[0] += 1
     try:
-        await asyncio.wait_for(sem.acquire(), timeout=STICKER_WAIT_TIMEOUT)
+        await asyncio.wait_for(sem.acquire(), timeout=timeout)
     except TimeoutError as exc:
-        raise CardImageError("STICKER_BUSY", 429) from exc
+        raise CardImageError(err_code, 429) from exc
     finally:
         waiters[0] -= 1
     try:

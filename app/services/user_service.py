@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+
 from app.config import settings
+from app.models.flashcard import UserFlashcard
+from app.models.review import ReviewLog
 from app.models.setting import SystemSetting
 from app.models.user import User
 from app.schemas.user import UpdatePreferencesRequest, UserPreferencesResponse
+from app.services.card_image_service import cleanup_card_image
 from app.services.quota_service import effective_daily_quota
 from app.services.scan_settings_service import scan_settings
 from app.services.system_setting_service import fetch_system_settings
@@ -57,3 +62,19 @@ async def update_preferences(
         # Beanie refreshes current_user with the document returned by this atomic update.
         await current_user.set({f"preferences.{key}": value for key, value in changes.items()})
     return await read_preferences(current_user)
+
+
+async def delete_account(current_user: User) -> dict[str, str]:
+    """Xóa vĩnh viễn tài khoản người dùng, lịch sử ôn tập, thẻ cá nhân và ảnh S3/B2."""
+    cards_with_images = await UserFlashcard.find(
+        {"user_id": current_user.id, "image_key": {"$ne": None}}
+    ).to_list()
+    await ReviewLog.find({"user_id": current_user.id}).delete()
+    await UserFlashcard.find({"user_id": current_user.id}).delete()
+    await current_user.delete()
+    if cards_with_images:
+        await asyncio.gather(
+            *(cleanup_card_image(card) for card in cards_with_images),
+            return_exceptions=True,
+        )
+    return {"message": "ACCOUNT_DELETED"}

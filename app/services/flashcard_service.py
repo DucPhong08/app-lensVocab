@@ -1,23 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pymongo.errors import DuplicateKeyError
 
 from app.models.flashcard import FlashcardStatus, GlobalFlashcard, UserFlashcard
+from app.models.review import ReviewLog
 from app.schemas.flashcard import (
     ConfirmFlashcardRequest,
+    DeleteFlashcardResponse,
     FlashcardAudioResponse,
+    FlashcardIdOnly,
     FlashcardItemResponse,
     FlashcardPageResponse,
     FlashcardText,
     card_fields,
 )
 from app.services.cache_service import _get_from_redis, save_global_flashcard
-from app.services.card_image_service import card_image_urls
+from app.services.card_image_service import card_image_urls, cleanup_card_image
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -85,6 +89,20 @@ class CardAudioNotFoundError(Exception):
     pass
 
 
+class FlashcardDeleteNotFoundError(Exception):
+    pass
+
+
+async def delete_card(user_id: uuid.UUID, card_id: uuid.UUID) -> DeleteFlashcardResponse:
+    owned = await UserFlashcard.find_one({"_id": card_id, "user_id": user_id})
+    if owned is None:
+        raise FlashcardDeleteNotFoundError("FLASHCARD_NOT_FOUND")
+    await ReviewLog.find({"user_id": user_id, "user_flashcard_id": card_id}).delete()
+    await owned.delete()
+    await cleanup_card_image(owned)
+    return DeleteFlashcardResponse(deleted=True, user_flashcard_id=card_id)
+
+
 async def get_card_audio(user_id: uuid.UUID, card_id: uuid.UUID) -> FlashcardAudioResponse:
     owned = await UserFlashcard.find_one({"_id": card_id, "user_id": user_id})
     if owned is None:
@@ -98,11 +116,31 @@ async def get_card_audio(user_id: uuid.UUID, card_id: uuid.UUID) -> FlashcardAud
 
 
 async def list_card_page(
-    user_id: uuid.UUID, *, limit: int = 30, offset: int = 0
+    user_id: uuid.UUID,
+    *,
+    limit: int = 30,
+    offset: int = 0,
+    q: str | None = None,
+    review_filter: Literal["all", "new", "reviewed"] = "all",
 ) -> FlashcardPageResponse:
     if not 1 <= limit <= 100 or offset < 0:
         raise ValueError("Invalid pagination bounds")
-    query = {"user_id": user_id}
+    query: dict[str, object] = {"user_id": user_id}
+    if review_filter == "new":
+        query["repetitions"] = 0
+    elif review_filter == "reviewed":
+        query["repetitions"] = {"$gt": 0}
+    search = q.strip() if q else ""
+    if search:
+        pattern = {"$regex": re.escape(search), "$options": "i"}
+        matched = (
+            await GlobalFlashcard.find({"$or": [{"keyword": pattern}, {"meaning_vi": pattern}]})
+            .project(FlashcardIdOnly)
+            .to_list()
+        )
+        if not matched:
+            return FlashcardPageResponse(items=[], total=0, next_offset=None)
+        query["global_flashcard_id"] = {"$in": [item.id for item in matched]}
     total, user_cards = await asyncio.gather(
         UserFlashcard.find(query).count(),
         UserFlashcard.find(query)

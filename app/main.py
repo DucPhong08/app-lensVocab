@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from pymongo.errors import PyMongoError
 
 from app.bootstrap import setup_beanie
 from app.database import close_motor_client, get_motor_client
-from app.redis_client import close_redis_pool, get_redis_pool
+from app.redis_client import close_redis_pool, get_redis, get_redis_pool
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,27 @@ def create_app() -> FastAPI:
     @app.get("/health", tags=["Health"])
     async def health_check():
         return {"status": "ok"}
+
+    @app.get("/health/ready", tags=["Health"])
+    async def readiness_check():
+        try:
+            await asyncio.gather(
+                get_motor_client().admin.command("ping"),
+                get_redis().ping(),
+            )
+            return {"status": "ready"}
+        except Exception as exc:
+            logger.warning("readiness_check_failed type=%s", type(exc).__name__)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status_code": 503,
+                    "message": "SERVICE_UNAVAILABLE",
+                    "error": "Service Unavailable",
+                    "data": None,
+                    "detail": "SERVICE_UNAVAILABLE",
+                },
+            )
 
     @app.exception_handler(HTTPException)
     async def http_exception_handler(request: Request, exc: HTTPException):

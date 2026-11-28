@@ -431,3 +431,201 @@ class OptimizationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(outage.status_code, 503)
                 self.assertEqual(outage.json()["detail"], "DATABASE_UNAVAILABLE")
                 self.assertNotIn("AutoReconnect", outage.text)
+
+    async def test_flashcard_page_supports_server_side_search_and_review_filter(self):
+        from datetime import date
+
+        from app.models.flashcard import FlashcardStatus, GlobalFlashcard, UserFlashcard
+        from app.schemas.flashcard import FlashcardIdOnly, FlashcardText
+        from app.services.flashcard_service import list_card_page
+
+        owner, gid = uuid.uuid4(), uuid.uuid4()
+        card = UserFlashcard.model_construct(
+            user_id=owner,
+            global_flashcard_id=gid,
+            status=FlashcardStatus.CONFIRMED,
+            repetitions=0,
+            next_review_date=date(2026, 11, 28),
+        )
+        global_id_query = MagicMock()
+        global_id_query.project.return_value = global_id_query
+        global_id_query.to_list = AsyncMock(return_value=[FlashcardIdOnly(_id=gid)])
+
+        text_query = MagicMock()
+        text_query.project.return_value = text_query
+        text_query.to_list = AsyncMock(
+            return_value=[
+                FlashcardText(
+                    _id=gid,
+                    keyword="chair",
+                    meaning_vi="cái ghế",
+                    example_1="A chair.",
+                    example_2="My chair.",
+                )
+            ]
+        )
+
+        user_query = MagicMock()
+        for method in ("sort", "skip", "limit"):
+            getattr(user_query, method).return_value = user_query
+        user_query.count = AsyncMock(return_value=1)
+        user_query.to_list = AsyncMock(return_value=[card])
+
+        with (
+            patch.object(
+                GlobalFlashcard, "find", side_effect=[global_id_query, text_query]
+            ) as g_find,
+            patch.object(UserFlashcard, "find", return_value=user_query) as u_find,
+        ):
+            page = await list_card_page(owner, limit=30, offset=0, q="c+(ghế)", review_filter="new")
+        self.assertEqual(len(page.items), 1)
+        self.assertEqual(page.items[0].keyword, "chair")
+        # Regex metacharacters must be escaped safely
+        regex_arg = g_find.call_args_list[0].args[0]["$or"][0]["keyword"]["$regex"]
+        self.assertEqual(regex_arg, r"c\+\(ghế\)")
+        u_find.assert_called_with(
+            {"user_id": owner, "repetitions": 0, "global_flashcard_id": {"$in": [gid]}}
+        )
+
+    async def test_delete_flashcard_and_delete_account_clean_owned_data_and_images(self):
+        from app.models.flashcard import UserFlashcard
+        from app.models.review import ReviewLog
+
+        owner = User.model_construct(id=uuid.uuid4())
+        card_id = uuid.uuid4()
+        owned_card = UserFlashcard.model_construct(id=card_id, user_id=owner.id)
+        owned_card.image_key = f"user-images/{owner.id.hex}/{card_id.hex}/{uuid.uuid4().hex}.png"
+
+        review_find = MagicMock()
+        review_find.delete = AsyncMock()
+        uf_find = MagicMock()
+        uf_find.to_list = AsyncMock(return_value=[owned_card])
+        uf_find.delete = AsyncMock()
+
+        app.dependency_overrides[get_current_user] = lambda: owner
+        try:
+            with (
+                patch.object(UserFlashcard, "find_one", AsyncMock(side_effect=[None, owned_card])),
+                patch.object(UserFlashcard, "find", return_value=uf_find),
+                patch.object(UserFlashcard, "delete", AsyncMock()) as card_delete,
+                patch.object(User, "delete", AsyncMock()) as user_delete,
+                patch.object(ReviewLog, "find", return_value=review_find),
+                patch(
+                    "app.services.flashcard_service.cleanup_card_image", AsyncMock()
+                ) as clean_card,
+                patch(
+                    "app.services.user_service.cleanup_card_image", AsyncMock()
+                ) as clean_account_card,
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    missing = await client.delete(f"/flashcards/{card_id}")
+                    self.assertEqual(missing.status_code, 404)
+
+                    deleted = await client.delete(f"/flashcards/{card_id}")
+                    self.assertEqual(deleted.status_code, 200)
+                    self.assertTrue(deleted.json()["deleted"])
+                    card_delete.assert_awaited_once()
+                    clean_card.assert_awaited_once_with(owned_card)
+
+                    acc = await client.delete("/users/me")
+                    self.assertEqual(acc.status_code, 200)
+                    self.assertEqual(acc.json()["message"], "ACCOUNT_DELETED")
+                    user_delete.assert_awaited_once()
+                    clean_account_card.assert_awaited_once_with(owned_card)
+        finally:
+            app.dependency_overrides.clear()
+
+    async def test_auth_rate_limit_blocks_brute_force_and_refunds_scan_quota_on_502(self):
+        from app.services import guest_quota_service as gq
+        from app.services.ai_service import RekognitionLabel, VisionResult
+
+        gq.reset_auth_rate_limits()
+        try:
+            with (
+                patch.dict(gq._AUTH_LIMITS, {"login": (2, 60)}),
+                patch(
+                    "app.routers.auth.authenticate_user",
+                    AsyncMock(side_effect=Exception("should not reach on 3rd attempt")),
+                ),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    for _ in range(2):
+                        with patch(
+                            "app.routers.auth.authenticate_user",
+                            AsyncMock(return_value=User.model_construct()),
+                        ):
+                            ok = await client.post(
+                                "/auth/login", json={"username": "u1", "password": "secret123"}
+                            )
+                            self.assertEqual(ok.status_code, 200)
+                    blocked = await client.post(
+                        "/auth/login", json={"username": "u1", "password": "secret123"}
+                    )
+                    self.assertEqual(blocked.status_code, 429)
+                    self.assertEqual(blocked.json()["detail"], "TOO_MANY_AUTH_ATTEMPTS")
+                    self.assertEqual(blocked.headers.get("Retry-After"), "60")
+        finally:
+            gq.reset_auth_rate_limits()
+
+        user = User.model_construct(id=uuid.uuid4())
+        detection = VisionResult(
+            [RekognitionLabel("Chair", 99, [], [], [])], "Chair", 99, None, [], [], [], "Chair"
+        )
+        app.dependency_overrides[get_current_user] = lambda: user
+        try:
+            with (
+                patch("app.routers.vision.check_and_consume_quota", AsyncMock()),
+                patch("app.routers.vision.refund_quota", AsyncMock()) as refund,
+                patch(
+                    "app.services.vision_service.detect_image_labels",
+                    AsyncMock(return_value=detection),
+                ),
+                patch(
+                    "app.services.vision_service.get_flashcard",
+                    AsyncMock(side_effect=ai_service.BedrockOutputError("bad")),
+                ),
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://test"
+                ) as client:
+                    res = await client.post(
+                        "/vision/scan", files={"file": ("photo.jpg", b"img", "image/jpeg")}
+                    )
+                    self.assertEqual(res.status_code, 502)
+                    refund.assert_awaited_once()
+        finally:
+            app.dependency_overrides.clear()
+
+    async def test_readiness_endpoint_and_photo_decode_gate(self):
+        from app.services import card_image_service as images
+
+        motor = MagicMock()
+        motor.admin.command = AsyncMock(return_value={"ok": 1})
+        redis = MagicMock()
+        redis.ping = AsyncMock(return_value=True)
+        with (
+            patch("app.main.get_motor_client", return_value=motor),
+            patch("app.main.get_redis", return_value=redis),
+        ):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                ready = await client.get("/health/ready")
+                self.assertEqual(ready.status_code, 200)
+                self.assertEqual(ready.json()["status"], "ready")
+                redis.ping.side_effect = RuntimeError("down")
+                degraded = await client.get("/health/ready")
+                self.assertEqual(degraded.status_code, 503)
+
+        images._photo_gate.acquire()
+        images._photo_gate.acquire()
+        try:
+            with self.assertRaisesRegex(images.CardImageError, "IMAGE_PROCESSING_BUSY"):
+                images.prepare_image(b"busy", style="photo")
+        finally:
+            images._photo_gate.release()
+            images._photo_gate.release()

@@ -33,7 +33,9 @@ Không thêm TTL cache theo process. Request tiếp theo đọc Mongo lại và 
 { "items": [], "total": 0, "next_offset": null }
 ```
 
-`limit` trong 1–100, `offset` không âm. Thứ tự ổn định theo added_at giảm dần rồi UUID. Trang chỉ đọc các trường văn bản từ GlobalFlashcard, không đọc audio hoặc embedding. `next_offset` tiến theo số thẻ user đã đọc, kể cả khi bản ghi từ vựng chung bị thiếu, để không mắc kẹt phân trang.
+`limit` trong 1–100, `offset` không âm; hỗ trợ thêm tham số tùy chọn `q` (tìm theo từ khóa hoặc nghĩa tiếng Việt, đã escape regex) và `filter` (`all` | `new` | `reviewed`). Thứ tự ổn định theo added_at giảm dần rồi UUID. Trang chỉ đọc các trường văn bản từ GlobalFlashcard, không đọc audio hoặc embedding. `next_offset` tiến theo số thẻ user đã đọc, kể cả khi bản ghi từ vựng chung bị thiếu, để không mắc kẹt phân trang.
+
+Bổ sung `DELETE /flashcards/{user_flashcard_id}` (xóa thẻ đã lưu, log ôn tập và ảnh cá nhân của thẻ), `DELETE /users/me` (xóa tài khoản và toàn bộ dữ liệu cá nhân theo chuẩn App Store / Google Play), `GET /health/ready` (kiểm tra kết nối MongoDB + Redis), hoàn lại lượt quét trong ngày khi AWS gặp sự cố `502`, giới hạn tần suất `/auth/*` chống brute-force và điều chỉnh trần mặc định `premium_daily_quota` về `50` lượt/ngày để bảo đảm hiệu quả chi phí.
 
 Route `/flashcards` giữ dạng mảng cho client cũ nhưng mặc định chỉ 50, tối đa 100 thẻ/request và audio là null. Client phải chuyển sang phân trang/tải audio riêng. `/review/today` cũng không gửi audio base64.
 
