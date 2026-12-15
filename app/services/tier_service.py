@@ -5,26 +5,20 @@ from typing import Any
 from app.config import settings
 from app.models.setting import SystemSetting
 from app.models.user import AccountTier, User, UserPreferences
+from app.schemas.vision import ScanSettings
 
+_BASE_POLICY: dict[str, Any] = {
+    "allowed_voices": [settings.POLLY_VOICE_ID],
+    "allowed_speeds": [0.75, 1.0, 1.25],
+    "allow_neural_voice": settings.POLLY_ENGINE == "neural",
+}
 TIER_POLICIES: dict[AccountTier, dict[str, Any]] = {
-    AccountTier.FREE: {
-        "allowed_voices": [settings.POLLY_VOICE_ID],
-        "allowed_speeds": [0.75, 1.0, 1.25],
-        "allow_neural_voice": settings.POLLY_ENGINE == "neural",
-        "max_daily_review_goal": 20,
-    },
-    AccountTier.PREMIUM: {
-        "allowed_voices": [settings.POLLY_VOICE_ID],
-        "allowed_speeds": [0.75, 1.0, 1.25],
-        "allow_neural_voice": settings.POLLY_ENGINE == "neural",
-        "max_daily_review_goal": 100,
-    },
+    AccountTier.FREE: {**_BASE_POLICY, "max_daily_review_goal": 20},
+    AccountTier.PREMIUM: {**_BASE_POLICY, "max_daily_review_goal": 100},
 }
 
 
 class TierPolicyViolation(ValueError):
-    """Raise khi cấu hình vượt quá quyền lợi của gói cước hiện tại."""
-
     pass
 
 
@@ -34,32 +28,40 @@ def resolve_tier_policy(tier: AccountTier) -> dict[str, Any]:
 
 def validate_user_preferences(tier: AccountTier, preferences: UserPreferences) -> None:
     policy = resolve_tier_policy(tier)
-
     if preferences.preferred_voice_id not in policy["allowed_voices"]:
         raise TierPolicyViolation(f"MVP chỉ hỗ trợ giọng đọc chuẩn {settings.POLLY_VOICE_ID}.")
-
     if preferences.voice_speed not in policy["allowed_speeds"]:
-        allowed_speeds = ", ".join(f"{s}x" for s in policy["allowed_speeds"])
+        speeds = ", ".join(f"{s}x" for s in policy["allowed_speeds"])
         raise TierPolicyViolation(
             f"Tốc độ phát âm {preferences.voice_speed}x không thuộc gói {tier.value}. "
-            f"Các tốc độ được phép: {allowed_speeds}."
+            f"Các tốc độ được phép: {speeds}."
         )
-
     if preferences.daily_review_goal > policy["max_daily_review_goal"]:
         raise TierPolicyViolation(
-            f"Mục tiêu ôn tập hàng ngày tối đa cho gói {tier.value} là {policy['max_daily_review_goal']} từ."
+            f"Mục tiêu ôn tập hàng ngày tối đa cho gói {tier.value} là "
+            f"{policy['max_daily_review_goal']} từ."
         )
 
 
 def review_goal(user: User, system_settings: SystemSetting) -> int:
-    goal = (
-        user.preferences.daily_review_goal
-        if user.preferences
-        else UserPreferences().daily_review_goal
-    )
+    goal = (user.preferences or UserPreferences()).daily_review_goal
     cap = (
         system_settings.premium_daily_review_cap
         if user.account_tier == AccountTier.PREMIUM
         else system_settings.free_daily_review_cap
     )
     return min(goal, cap)
+
+
+def scan_settings(user: User | None, system_settings: SystemSetting) -> ScanSettings:
+    preferences = user.preferences if user and user.preferences else UserPreferences()
+    raw = system_settings.vision_confidence_threshold
+    # Legacy settings may store percentages (> 1); normalize to a 0..1 fraction.
+    threshold = raw / 100 if raw > 1 else raw
+    return ScanSettings(
+        max_detected_objects=min(
+            preferences.max_detected_objects, system_settings.max_detected_objects
+        ),
+        max_allowed_objects=system_settings.max_detected_objects,
+        confidence_threshold=max(0, min(1, threshold)),
+    )

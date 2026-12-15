@@ -9,8 +9,7 @@ from pydantic import ValidationError
 from app.config import settings
 from app.models.user import User
 from app.schemas.flashcard import CropBox
-from app.schemas.scan_settings import ScanSettings
-from app.schemas.vision import BoundingBoxSchema, DetectedObjectItem, ScanResponse
+from app.schemas.vision import BoundingBoxSchema, DetectedObjectItem, ScanResponse, ScanSettings
 from app.services.ai_service import VisionResult
 from app.services.cache_service import get_flashcard
 from app.services.system_setting_service import fetch_system_settings
@@ -39,19 +38,14 @@ def detected_objects(result: VisionResult, options: ScanSettings, user: User | N
         (label, label.instances or ([label.bounding_box] if label.bounding_box else [None]))
         for label in (result.candidates or result.labels)
     ]
-    # Show distinct selectable labels before additional instances; keep non-selectable
-    # metadata only when selectable objects do not fill max_detected_objects.
-    for index in range(max((len(boxes) for _, boxes in entries), default=0)):
+    # Prioritize distinct selectable labels before extra instances of the same label.
+    for idx in range(max((len(boxes) for _, boxes in entries), default=0)):
         for label, boxes in entries:
-            if index >= len(boxes):
+            if idx >= len(boxes):
                 continue
-            box = boxes[index]
+            box = boxes[idx]
             bounds = None
-            inst_conf = (
-                box.confidence
-                if (box is not None and box.confidence is not None)
-                else label.confidence
-            )
+            inst_conf = box.confidence if box and box.confidence is not None else label.confidence
             if box is not None:
                 try:
                     crop = CropBox(width=box.width, height=box.height, left=box.left, top=box.top)
@@ -71,7 +65,7 @@ def detected_objects(result: VisionResult, options: ScanSettings, user: User | N
                 parents=label.parents,
             )
             if bounds is not None and options.accepts_confidence(inst_conf):
-                # No sub claim: this token must never authenticate an application session.
+                # Omit sub claim so selection tokens can never authenticate an app session.
                 item.selection_token = jwt.encode(
                     {
                         "kind": "vision_object",
@@ -114,27 +108,15 @@ async def select_object(
     *,
     parsed_item: DetectedObjectItem | None = None,
 ) -> ScanResponse:
-    item = parsed_item if parsed_item is not None else parse_selection_token(token, user)
-    system = await fetch_system_settings()
-    if system.maintenance_mode:
+    item = parsed_item or parse_selection_token(token, user)
+    if (await fetch_system_settings()).maintenance_mode:
         raise ObjectSelectionError("MAINTENANCE_MODE", 503)
-    # Vocabulary is generated only for the chosen, server-signed object.
     payload = await get_flashcard(item.keyword, redis)
     return ScanResponse(
         status="OK",
         selected_object_id=item.object_id,
-        keyword=payload.keyword,
-        pronunciation=payload.pronunciation,
-        meaning_vi=payload.meaning_vi,
-        example_1=payload.example_1,
-        example_2=payload.example_2,
-        related_words=payload.related_words,
-        audio_base64=payload.audio_base64,
-        aliases=item.aliases,
-        parents=item.parents,
-        categories=item.categories,
-        bounding_box=item.bounding_box,
-        confidence=item.confidence,
-        source=payload.source,
-        is_draft=payload.is_draft,
+        **item.model_dump(
+            include={"aliases", "parents", "categories", "bounding_box", "confidence"}
+        ),
+        **payload.to_dict(),
     )

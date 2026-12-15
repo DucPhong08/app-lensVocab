@@ -8,7 +8,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.models.user import User
 from app.services.auth_service import decode_access_token
 
-security = HTTPBearer(auto_error=False)
+security = HTTPBearer(
+    auto_error=False,
+    description="JWT access token issued by `/auth/login`, `/auth/register`, or `/auth/google`.",
+)
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -22,24 +25,18 @@ def _unauthorized(detail: str) -> HTTPException:
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> User:
-    """Dependency trích xuất Bearer token từ Authorization header và trả về User entity."""
     if credentials is None:
         raise _unauthorized("NOT_AUTHENTICATED")
-
-    token = credentials.credentials
-    user_id_str = decode_access_token(token)
+    user_id_str = decode_access_token(credentials.credentials)
     if not user_id_str:
         raise _unauthorized("INVALID_OR_EXPIRED_TOKEN")
-
     try:
         user_uuid = uuid.UUID(user_id_str)
     except ValueError as exc:
         raise _unauthorized("INVALID_TOKEN_SUBJECT") from exc
-
     user = await User.get(user_uuid)
     if user is None or not user.is_active:
         raise _unauthorized("USER_NOT_FOUND_OR_INACTIVE")
-
     return user
 
 

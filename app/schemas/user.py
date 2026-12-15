@@ -3,10 +3,10 @@ from __future__ import annotations
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.models.user import AccountTier, UserPreferences
-from app.schemas.scan_settings import ScanSettings
+from app.schemas.vision import ScanSettings
 
 
-class UpdatePreferencesRequest(BaseModel):
+class NonNullPatchModel(BaseModel):
     @field_validator("*", mode="before")
     @classmethod
     def reject_null(cls, value):
@@ -14,17 +14,15 @@ class UpdatePreferencesRequest(BaseModel):
             raise ValueError("Field cannot be null")
         return value
 
-    preferred_voice_id: str | None = Field(None, description="Tên giọng đọc AWS Polly")
-    voice_speed: float | None = Field(None, description="Tốc độ đọc (0.75, 1.0, 1.25)")
-    daily_review_goal: int | None = Field(
-        None, ge=1, le=100, description="Mục tiêu số từ ôn tập mỗi ngày"
-    )
+
+class UpdatePreferencesRequest(NonNullPatchModel):
+    preferred_voice_id: str | None = None
+    voice_speed: float | None = None
+    daily_review_goal: int | None = Field(None, ge=1, le=100)
     animations_enabled: StrictBool | None = None
     sound_effects_enabled: StrictBool | None = None
-    target_language: str | None = Field(None, description="Mã ngôn ngữ mục tiêu (mặc định 'vi')")
-    max_detected_objects: int | None = Field(
-        None, ge=1, le=10, description="Số vật thể tối đa muốn phát hiện trong 1 ảnh (1-10)"
-    )
+    target_language: str | None = None
+    max_detected_objects: int | None = Field(None, ge=1, le=10)
 
 
 class PreferenceLimits(BaseModel):

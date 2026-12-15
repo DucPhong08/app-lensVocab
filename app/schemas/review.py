@@ -4,41 +4,22 @@ import uuid
 
 from pydantic import BaseModel, Field
 
+from app.schemas.flashcard import CardItemBase
 
-class ReviewCardResponse(BaseModel):
-    user_flashcard_id: uuid.UUID
-    keyword: str
-    pronunciation: str | None
-    meaning_vi: str
-    example_1: str
-    example_2: str
-    related_words: list[str]
-    audio_base64: str | None
-    image_url: str | None = None
-    image_style: str = "photo"
-    has_image: bool = False
-    interval: int
-    repetitions: int
-    efactor: float
-    next_review_date: str
+
+class ReviewCardResponse(CardItemBase):
+    pass
 
 
 class SubmitReviewRequest(BaseModel):
-    model_config = {
-        "json_schema_extra": {
-            "example": {
-                "quality": 4,
-            }
-        }
-    }
+    model_config = {"json_schema_extra": {"example": {"quality": 4}}}
 
     review_id: uuid.UUID | None = None
-
     quality: int = Field(
         ...,
         ge=0,
         le=5,
-        description="Đánh giá từ 0 (quên hoàn toàn) đến 5 (nhớ hoàn hảo)",
+        description="SM-2 recall rating from 0 (complete blackout) to 5 (instant recall).",
         examples=[4],
     )
 

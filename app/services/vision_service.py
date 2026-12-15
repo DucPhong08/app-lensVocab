@@ -14,18 +14,29 @@ from app.schemas.vision import BoundingBoxSchema, ScanResponse
 from app.services.ai_service import detect_image_labels
 from app.services.cache_service import get_flashcard, stream_flashcard
 from app.services.degradation_service import DegradationResult, evaluate_vision_result
-from app.services.scan_settings_service import scan_settings
 from app.services.system_setting_service import fetch_system_settings
+from app.services.tier_service import scan_settings
 from app.services.vision_selection_service import detected_objects as scan_objects
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
 logger = logging.getLogger(__name__)
+_STREAM_VISION_FIELDS = {
+    "status",
+    "selected_object_id",
+    "keyword",
+    "confidence",
+    "bounding_box",
+    "categories",
+    "aliases",
+    "parents",
+    "detected_objects",
+    "message",
+}
 
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
-    """Format dữ liệu theo chuẩn Server-Sent Events (SSE)."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
@@ -34,14 +45,14 @@ async def _analyze_image(
 ) -> ScanResponse:
     options = scan_settings(user, system_settings)
     threshold_pct = options.confidence_threshold * 100
-    if threshold_pct < settings.REKOGNITION_MIN_CONFIDENCE:
-        result = await detect_image_labels(
-            image_bytes,
-            max_labels=options.max_detected_objects,
-            min_confidence=threshold_pct,
-        )
-    else:
-        result = await detect_image_labels(image_bytes, max_labels=options.max_detected_objects)
+    extra = (
+        {"min_confidence": threshold_pct}
+        if threshold_pct < settings.REKOGNITION_MIN_CONFIDENCE
+        else {}
+    )
+    result = await detect_image_labels(
+        image_bytes, max_labels=options.max_detected_objects, **extra
+    )
     objects = scan_objects(result, options, user)
     analysis = await evaluate_vision_result(
         keyword=result.top_label,
@@ -49,14 +60,14 @@ async def _analyze_image(
         raw_description=result.raw_description,
         options=options,
     )
-    box = None
-    if analysis.status == DegradationResult.OK and result.top_bounding_box:
-        box = BoundingBoxSchema(
-            width=result.top_bounding_box.width,
-            height=result.top_bounding_box.height,
-            left=result.top_bounding_box.left,
-            top=result.top_bounding_box.top,
+    top_box = result.top_bounding_box if analysis.status == DegradationResult.OK else None
+    box = (
+        BoundingBoxSchema(
+            width=top_box.width, height=top_box.height, left=top_box.left, top=top_box.top
         )
+        if top_box
+        else None
+    )
     selected_id = (
         next(
             (
@@ -91,13 +102,11 @@ async def execute_vision_scan(
     *,
     system_settings: SystemSetting | None = None,
 ) -> ScanResponse:
-    system_settings = (
-        system_settings if system_settings is not None else await fetch_system_settings()
-    )
-    scan = await _analyze_image(image_bytes, current_user, system_settings)
+    sys_cfg = system_settings or await fetch_system_settings()
+    scan = await _analyze_image(image_bytes, current_user, sys_cfg)
     if scan.status == DegradationResult.UNRECOGNIZABLE:
         return scan
-    payload = await get_flashcard(keyword=scan.keyword, redis=redis)
+    payload = await get_flashcard(keyword=scan.keyword, redis=redis)  # type: ignore[arg-type]
     return ScanResponse(**{**scan.model_dump(), **payload.to_dict()})
 
 
@@ -108,58 +117,32 @@ async def execute_vision_stream(
     *,
     system_settings: SystemSetting | None = None,
 ) -> AsyncGenerator[str, None]:
-    """Generator phát sự kiện Server-Sent Events (SSE) theo tiến trình nhận diện."""
-    system_settings = (
-        system_settings if system_settings is not None else await fetch_system_settings()
-    )
-    # 1. Báo bắt đầu quét ảnh
+    sys_cfg = system_settings or await fetch_system_settings()
     yield _format_sse(
-        "status",
-        {"step": "START", "message": "Đang phân tích hình ảnh qua AWS Rekognition..."},
+        "status", {"step": "START", "message": "Đang phân tích hình ảnh qua AWS Rekognition..."}
     )
-
     try:
-        scan = await _analyze_image(image_bytes, current_user, system_settings)
+        scan = await _analyze_image(image_bytes, current_user, sys_cfg)
     except ClientError as exc:
-        error_code = exc.response.get("Error", {}).get("Code", "")
-        if error_code in ("InvalidImageFormatException", "ImageTooLargeException"):
-            yield _format_sse("error", {"step": "ERROR", "detail": "INVALID_IMAGE_DATA"})
-            return
-        yield _format_sse("error", {"step": "ERROR", "detail": "AWS_VISION_UNAVAILABLE"})
+        code = exc.response.get("Error", {}).get("Code", "")
+        detail = (
+            "INVALID_IMAGE_DATA"
+            if code in ("InvalidImageFormatException", "ImageTooLargeException")
+            else "AWS_VISION_UNAVAILABLE"
+        )
+        yield _format_sse("error", {"step": "ERROR", "detail": detail})
         return
     except BotoCoreError as exc:
         logger.error("aws_stream_rekognition_failed: %s", exc)
-        yield _format_sse(
-            "error",
-            {"step": "ERROR", "detail": "AWS_VISION_UNAVAILABLE"},
-        )
+        yield _format_sse("error", {"step": "ERROR", "detail": "AWS_VISION_UNAVAILABLE"})
         return
 
     yield _format_sse(
         "vision_detected",
-        {
-            "step": "VISION_DETECTED",
-            **scan.model_dump(
-                include={
-                    "status",
-                    "selected_object_id",
-                    "keyword",
-                    "confidence",
-                    "bounding_box",
-                    "categories",
-                    "aliases",
-                    "parents",
-                    "detected_objects",
-                    "message",
-                }
-            ),
-        },
+        {"step": "VISION_DETECTED", **scan.model_dump(include=_STREAM_VISION_FIELDS)},
     )
-
     if scan.status == DegradationResult.UNRECOGNIZABLE:
         yield _format_sse("done", {"step": "DONE", "status": "UNRECOGNIZABLE"})
         return
-
-    # Tra cứu Cache & Bedrock/Polly
-    async for chunk in stream_flashcard(scan.keyword, redis):
+    async for chunk in stream_flashcard(scan.keyword, redis):  # type: ignore[arg-type]
         yield _format_sse(chunk["event"], chunk["data"])

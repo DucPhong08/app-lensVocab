@@ -12,53 +12,6 @@ from app.config import settings
 from app.models.user import User
 
 
-def hash_password(password: str) -> str:
-    """Hash mật khẩu bằng native bcrypt, trả về chuỗi utf-8."""
-    pwd_bytes = password.encode("utf-8")
-    salt = bcrypt.gensalt()
-    hashed = bcrypt.hashpw(pwd_bytes, salt)
-    return hashed.decode("utf-8")
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Kiểm tra mật khẩu plain-text với bản hash."""
-    plain_bytes = plain_password.encode("utf-8")
-    hashed_bytes = hashed_password.encode("utf-8")
-    try:
-        return bcrypt.checkpw(plain_bytes, hashed_bytes)
-    except ValueError:
-        return False
-
-
-def create_access_token(user_id: uuid.UUID, expires_delta: timedelta | None = None) -> str:
-    """Tạo JWT access token chứa subject là user_id (string UUID)."""
-    now = datetime.now(UTC)
-    lifetime = (
-        expires_delta
-        if expires_delta is not None
-        else timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    )
-    expire = now + lifetime
-
-    to_encode = {
-        "sub": str(user_id),
-        "iat": now,
-        "exp": expire,
-    }
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-    return encoded_jwt
-
-
-def decode_access_token(token: str) -> str | None:
-    """Giải mã token, trả về subject (user_id dạng str) hoặc None nếu không hợp lệ."""
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        user_id_str: str | None = payload.get("sub")
-        return user_id_str
-    except JWTError:
-        return None
-
-
 class EmailAlreadyRegisteredError(Exception):
     pass
 
@@ -73,6 +26,38 @@ class UserInactiveError(Exception):
 
 class UsernameAlreadyRegisteredError(Exception):
     pass
+
+
+def hash_password(password: str) -> str:
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    try:
+        return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+    except ValueError:
+        return False
+
+
+def create_access_token(user_id: uuid.UUID, expires_delta: timedelta | None = None) -> str:
+    now = datetime.now(UTC)
+    lifetime = (
+        expires_delta
+        if expires_delta is not None
+        else timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
+    return jwt.encode(
+        {"sub": str(user_id), "iat": now, "exp": now + lifetime},
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+
+
+def decode_access_token(token: str) -> str | None:
+    try:
+        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]).get("sub")
+    except JWTError:
+        return None
 
 
 async def register_user(
@@ -93,7 +78,6 @@ async def register_user(
     try:
         await user.insert()
     except DuplicateKeyError as exc:
-        # Preserve the actual conflicting identity when concurrent requests race.
         if email and await User.find_one({"email": email}) is not None:
             raise EmailAlreadyRegisteredError("EMAIL_ALREADY_REGISTERED") from exc
         raise UsernameAlreadyRegisteredError("USERNAME_ALREADY_REGISTERED") from exc
@@ -102,8 +86,7 @@ async def register_user(
 
 async def authenticate_user(username: str, password: str) -> User:
     identity = username.strip().lower()
-    field = "email" if "@" in identity else "username"
-    user = await User.find_one({field: identity})
+    user = await User.find_one({"email" if "@" in identity else "username": identity})
     if (
         user is None
         or not user.hashed_password

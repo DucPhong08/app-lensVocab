@@ -9,7 +9,7 @@ Tài liệu này dành cho các kỹ sư backend và AI Agent tiếp quản dự
 ### 1. Kiến Trúc 4 Tầng Chuẩn (4-Layer Pattern)
 1. **`app/models/` (Database Entities):** Chứa Beanie Documents tách biệt theo domain (`user.py`, `flashcard.py`, `review.py`, `setting.py`). Không để lẫn Pydantic DTO hay API schemas vào đây.
 2. **`app/schemas/` (API Contracts / DTOs):** Chứa toàn bộ Pydantic Request & Response models (`auth.py`, `user.py`, `admin.py`, `flashcard.py`, `review.py`, `vision.py`).
-3. **`app/services/` (Pure Business Logic):** Chứa toàn bộ xử lý nghiệp vụ, tính toán thuật toán, truy vấn database, gọi AWS/Redis. Tên hàm ngắn gọn, súc tích (vd: `confirm_card`, `list_cards`, `get_today_queue`, `submit_review`).
+3. **`app/services/` (Pure Business Logic):** Chứa toàn bộ xử lý nghiệp vụ, tính toán thuật toán, truy vấn database, gọi AWS/Redis. Tên hàm ngắn gọn, súc tích (vd: `confirm_card`, `list_cards`, `fetch_today_queue`, `submit_review`).
 4. **`app/routers/` (Thin HTTP Controllers):** Chỉ làm nhiệm vụ nhận HTTP request, parse DTO, kiểm tra dependencies và ủy quyền cho Service tương ứng.
 
 ### 2. Thêm một API Mới
@@ -26,7 +26,7 @@ Tài liệu này dành cho các kỹ sư backend và AI Agent tiếp quản dự
 2. **Đăng ký Document trong Lifespan:**
    * Mở file `app/bootstrap.py` và thêm tên Model mới vào danh sách `document_models` của `init_beanie`.
 1. Khởi tạo client Boto3 trong `app/services/ai_service.py` với cấu hình singleton `_get_boto3_session()` và `_BOTO_CONFIG`.
-2. **Bắt buộc Non-blocking:** Luôn bọc hàm gọi AWS bằng `await asyncio.to_thread(_sync_call, ...)`.
+2. **Bắt buộc Non-blocking:** Luôn bọc hàm gọi AWS đồng bộ qua `_run_aws(_sync_call, ...)` (dùng `ThreadPoolExecutor` giới hạn worker) hoặc `asyncio.to_thread(...)`.
 3. **Quản lý ngoại lệ:** Bắt `ClientError` và chuyển đổi thành lỗi HTTP phù hợp (400 hoặc 502/503), không để văng lỗi 500 ra ngoài router.
 
 ---
@@ -53,7 +53,7 @@ mock_user = User.model_construct(
 ### 2. Mocking Các Dịch Vụ Bên Ngoài (AWS / Redis / Mongo)
 Sử dụng `unittest.mock.patch` hoặc `AsyncMock`:
 ```python
-@patch("app.routers.vision.detect_image_labels", new_callable=AsyncMock)
+@patch("app.services.vision_service.detect_image_labels", new_callable=AsyncMock)
 def test_something(self, mock_detect):
     mock_detect.return_value = VisionResult(...)
     ...

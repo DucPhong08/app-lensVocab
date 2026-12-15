@@ -9,7 +9,7 @@ from app.models.setting import SystemSetting
 from app.models.user import User, UserPreferences
 from app.services import vision_service as vision
 from app.services.ai_service import VisionResult
-from app.services.scan_settings_service import scan_settings
+from app.services.tier_service import scan_settings
 from tests.preference_writes import mock_preference_writes
 
 

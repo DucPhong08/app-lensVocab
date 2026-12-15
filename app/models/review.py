@@ -23,16 +23,13 @@ class ReviewLog(Document):
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
     user_id: uuid.UUID
     user_flashcard_id: uuid.UUID
-
     review_id: uuid.UUID | None = None
     result: dict[str, Any] | None = None
-
     quality: int
     interval_before: int
     interval_after: int
     efactor_before: float
     efactor_after: float
-
     reviewed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:

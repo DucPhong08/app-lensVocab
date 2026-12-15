@@ -20,14 +20,13 @@ class FlashcardStatus(StrEnum):
 class GlobalFlashcard(Document):
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
     keyword: Annotated[str, Indexed(unique=True)]
-    pronunciation: str | None = None  # Phiên âm IPA: /tʃer/
-    meaning_vi: str  # Nghĩa tiếng Việt
-    example_1: str  # Ví dụ câu 1
-    example_2: str  # Ví dụ câu 2
-    related_words: list[str] = []  # Từ liên quan: seat, sofa, stool
-    audio_base64: str | None = None  # Giọng đọc từ vựng từ Polly (MP3 base64)
-    embedding: list[float] | None = None  # Vector embedding 1024 chiều từ Titan v2
-
+    pronunciation: str | None = None
+    meaning_vi: str
+    example_1: str
+    example_2: str
+    related_words: list[str] = []
+    audio_base64: str | None = None
+    embedding: list[float] | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:
@@ -38,16 +37,13 @@ class UserFlashcard(Document):
     id: uuid.UUID = Field(default_factory=uuid.uuid4)
     user_id: uuid.UUID
     global_flashcard_id: uuid.UUID
-
     image_key: str | None = Field(default=None, repr=False)
     status: FlashcardStatus = FlashcardStatus.DRAFT
-
     interval: int = 1
     repetitions: int = 0
     efactor: float = _DEFAULT_EFACTOR
     next_review_date: date = Field(default_factory=lambda: datetime.now(UTC).date())
     total_reviews: int = 0
-
     added_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     last_reviewed_at: datetime | None = None
 

@@ -8,8 +8,19 @@ from app.config import settings
 from app.models.setting import SystemSetting
 
 logger = logging.getLogger(__name__)
-
 _cached_setting: SystemSetting | None = None
+_MUTABLE_FIELDS = frozenset(
+    {
+        "free_daily_quota",
+        "premium_daily_quota",
+        "free_daily_review_cap",
+        "premium_daily_review_cap",
+        "vision_confidence_threshold",
+        "semantic_similarity_threshold",
+        "maintenance_mode",
+        "max_detected_objects",
+    }
+)
 
 
 def _create_default_system_setting() -> SystemSetting:
@@ -28,56 +39,31 @@ def _create_default_system_setting() -> SystemSetting:
 
 
 async def fetch_system_settings() -> SystemSetting:
-    """Lấy cài đặt hệ thống động từ MongoDB Atlas (Singleton 'global_config').
-
-    Fallback an toàn về giá trị từ .env/Settings nếu MongoDB chưa khởi tạo
-    hoặc chưa có record.
-    """
     global _cached_setting
-
     try:
         doc = await SystemSetting.get("global_config")
         if doc is not None:
             _cached_setting = doc
             return doc
-
-        # Tạo singleton record lần đầu trong DB
         doc = _create_default_system_setting()
         try:
             await doc.insert()
             _cached_setting = doc
-            return doc
         except Exception:
-            return doc
+            pass
+        return doc
     except Exception as exc:
         logger.debug("system_setting_fetch_fallback_to_default: %s", exc)
-        if _cached_setting is not None:
-            return _cached_setting
-        return _create_default_system_setting()
+        return _cached_setting or _create_default_system_setting()
 
 
 async def update_system_settings(updates: dict[str, Any]) -> SystemSetting:
-    """Cập nhật cài đặt hệ thống của Quản trị viên."""
     global _cached_setting
     doc = (await fetch_system_settings()).model_copy(deep=True)
-
-    allowed_fields = {
-        "free_daily_quota",
-        "premium_daily_quota",
-        "free_daily_review_cap",
-        "premium_daily_review_cap",
-        "vision_confidence_threshold",
-        "semantic_similarity_threshold",
-        "maintenance_mode",
-        "max_detected_objects",
-    }
-
     for key, value in updates.items():
-        if key in allowed_fields and hasattr(doc, key):
+        if key in _MUTABLE_FIELDS and hasattr(doc, key):
             setattr(doc, key, value)
-
     doc.updated_at = datetime.now(UTC)
     await doc.save()
-
     _cached_setting = doc
     return doc

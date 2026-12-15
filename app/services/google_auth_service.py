@@ -26,6 +26,19 @@ _http_session: requests.Session | None = None
 _cert_cache: dict[tuple[int, str], tuple[Any, float]] = {}
 
 
+class GoogleAuthError(Exception):
+    def __init__(self, code: str, status: int = 401):
+        super().__init__(code)
+        self.status = status
+
+
+@dataclass(frozen=True)
+class GoogleIdentity:
+    subject: str
+    email: str | None
+    name: str | None
+
+
 def _get_google_session() -> requests.Session:
     global _http_session
     with _http_lock:
@@ -37,8 +50,7 @@ def _get_google_session() -> requests.Session:
 def close_google_session() -> None:
     global _http_session
     with _http_lock:
-        session = _http_session
-        _http_session = None
+        session, _http_session = _http_session, None
         _cert_cache.clear()
     if session is not None:
         session.close()
@@ -60,35 +72,22 @@ def _cached_transport(base_request: Any):
 
     def fetch(url: str, method: str = "GET", **kwargs):
         kwargs.setdefault("timeout", 5)
-        if method.upper() == "GET":
-            cache_key = (transport_id, url)
-            now = time.monotonic()
+        if method.upper() != "GET":
+            return base_request(url, method=method, **kwargs)
+        cache_key = (transport_id, url)
+        now = time.monotonic()
+        with _http_lock:
+            cached = _cert_cache.get(cache_key)
+            if cached is not None and cached[1] > now:
+                return cached[0]
+        response = base_request(url, method=method, **kwargs)
+        ttl = _parse_cache_ttl(response) if getattr(response, "status", 0) == 200 else 0
+        if ttl > 0:
             with _http_lock:
-                cached = _cert_cache.get(cache_key)
-                if cached is not None and cached[1] > now:
-                    return cached[0]
-            response = base_request(url, method=method, **kwargs)
-            ttl = _parse_cache_ttl(response) if getattr(response, "status", 0) == 200 else 0
-            if ttl > 0:
-                with _http_lock:
-                    _cert_cache[cache_key] = (response, time.monotonic() + ttl)
-            return response
-        return base_request(url, method=method, **kwargs)
+                _cert_cache[cache_key] = (response, time.monotonic() + ttl)
+        return response
 
     return fetch
-
-
-class GoogleAuthError(Exception):
-    def __init__(self, code: str, status: int = 401):
-        super().__init__(code)
-        self.status = status
-
-
-@dataclass(frozen=True)
-class GoogleIdentity:
-    subject: str
-    email: str | None
-    name: str | None
 
 
 def _verify_google_token(token: str) -> GoogleIdentity:
@@ -105,7 +104,7 @@ def _verify_google_token(token: str) -> GoogleIdentity:
     except (ValueError, exceptions.GoogleAuthError) as exc:
         raise GoogleAuthError("GOOGLE_TOKEN_INVALID") from exc
     subject = claims.get("sub")
-    if not isinstance(subject, str) or not subject or len(subject) > 255:
+    if not isinstance(subject, str) or not 1 <= len(subject) <= 255:
         raise GoogleAuthError("GOOGLE_TOKEN_INVALID")
     email = claims.get("email") if claims.get("email_verified") is True else None
     if email is not None:
@@ -116,13 +115,12 @@ def _verify_google_token(token: str) -> GoogleIdentity:
         ):
             raise GoogleAuthError("GOOGLE_TOKEN_INVALID")
         email = email.strip().lower()
-    name = claims.get("name")
-    name = (name.strip()[:100] or None) if isinstance(name, str) else None
+    raw_name = claims.get("name")
+    name = (raw_name.strip()[:100] or None) if isinstance(raw_name, str) else None
     return GoogleIdentity(subject, email, name)
 
 
 async def verify_google_token(token: str) -> GoogleIdentity:
-    # Verification includes signature, audience, issuer and expiry. Never trust client profile fields.
     return await asyncio.to_thread(_verify_google_token, token)
 
 
@@ -134,11 +132,9 @@ def _active(user: User) -> User:
 
 async def authenticate_google(token: str) -> User:
     identity = await verify_google_token(token)
-    existing = await User.find_one({"google_sub": identity.subject})
-    if existing is not None:
+    if (existing := await User.find_one({"google_sub": identity.subject})) is not None:
         return _active(existing)
     if identity.email and await User.find_one({"email": identity.email}) is not None:
-        # An optional, unverified local email must never become proof of account ownership.
         raise GoogleAuthError("GOOGLE_ACCOUNT_LINK_REQUIRED", 409)
     user = User(
         username=f"g_{uuid.uuid4().hex[:20]}",
@@ -150,8 +146,7 @@ async def authenticate_google(token: str) -> User:
     try:
         await user.insert()
     except DuplicateKeyError as exc:
-        existing = await User.find_one({"google_sub": identity.subject})
-        if existing is not None:
+        if (existing := await User.find_one({"google_sub": identity.subject})) is not None:
             return _active(existing)
         if identity.email and await User.find_one({"email": identity.email}) is not None:
             raise GoogleAuthError("GOOGLE_ACCOUNT_LINK_REQUIRED", 409) from exc

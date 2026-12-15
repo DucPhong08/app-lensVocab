@@ -9,7 +9,7 @@ from fastapi import Request
 from app.models.setting import SystemSetting
 from app.services import ai_service, degradation_service
 from app.services.guest_quota_service import client_ip
-from app.services.scan_settings_service import scan_settings
+from app.services.tier_service import scan_settings
 
 
 class MVPRecognitionTests(unittest.IsolatedAsyncioTestCase):

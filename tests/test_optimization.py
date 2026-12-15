@@ -177,7 +177,7 @@ class OptimizationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_vision_threshold_is_used(self):
         from app.services.degradation_service import DegradationResult, evaluate_vision_result
-        from app.services.scan_settings_service import scan_settings
+        from app.services.tier_service import scan_settings
 
         settings = SystemSetting.model_construct(vision_confidence_threshold=0.9)
         with patch(
@@ -538,12 +538,17 @@ class OptimizationTests(unittest.IsolatedAsyncioTestCase):
             app.dependency_overrides.clear()
 
     async def test_auth_rate_limit_blocks_brute_force_and_refunds_scan_quota_on_502(self):
+        from redis.exceptions import RedisError
+
         from app.services import guest_quota_service as gq
         from app.services.ai_service import RekognitionLabel, VisionResult
 
+        redis = AsyncMock()
+        redis.eval = AsyncMock(side_effect=RedisError("offline"))
         gq.reset_auth_rate_limits()
         try:
             with (
+                patch("app.routers.auth.get_redis", return_value=redis),
                 patch.dict(gq._AUTH_LIMITS, {"login": (2, 60)}),
                 patch(
                     "app.routers.auth.authenticate_user",

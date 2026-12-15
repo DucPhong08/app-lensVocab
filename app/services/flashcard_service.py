@@ -26,19 +26,22 @@ from app.services.card_image_service import card_image_urls, cleanup_card_image
 if TYPE_CHECKING:
     from redis.asyncio import Redis
 
-_DEFAULT_EFACTOR = 2.5
-
 
 class DraftExpiredError(Exception):
     pass
 
 
+class CardAudioNotFoundError(Exception):
+    pass
+
+
+class FlashcardDeleteNotFoundError(Exception):
+    pass
+
+
 async def confirm_card(
-    user_id: uuid.UUID,
-    data: ConfirmFlashcardRequest,
-    redis: Redis,
+    user_id: uuid.UUID, data: ConfirmFlashcardRequest, redis: Redis
 ) -> FlashcardItemResponse:
-    """Xác nhận thẻ nháp: lưu GlobalFlashcard + tạo/cập nhật UserFlashcard CONFIRMED."""
     global_card = await GlobalFlashcard.find_one({"keyword": data.keyword})
     if global_card is None:
         payload = await _get_from_redis(redis, data.keyword)
@@ -46,12 +49,10 @@ async def confirm_card(
             raise DraftExpiredError("DRAFT_EXPIRED")
         global_card = await save_global_flashcard(payload, redis)
 
-    # 2. Tạo hoặc cập nhật UserFlashcard (dùng dict query để an toàn cả khi test offline)
-    user_card = await UserFlashcard.find_one(
-        {"user_id": user_id, "global_flashcard_id": global_card.id}
-    )
-
+    query = {"user_id": user_id, "global_flashcard_id": global_card.id}
+    user_card = await UserFlashcard.find_one(query)
     if user_card is None:
+        now = datetime.now(UTC)
         user_card = UserFlashcard.model_construct(
             id=uuid.uuid4(),
             user_id=user_id,
@@ -59,17 +60,15 @@ async def confirm_card(
             status=FlashcardStatus.CONFIRMED,
             interval=1,
             repetitions=0,
-            efactor=_DEFAULT_EFACTOR,
-            next_review_date=datetime.now(UTC).date(),
+            efactor=2.5,
+            next_review_date=now.date(),
             total_reviews=0,
-            added_at=datetime.now(UTC),
+            added_at=now,
         )
         try:
             await user_card.insert()
         except DuplicateKeyError:
-            user_card = await UserFlashcard.find_one(
-                {"user_id": user_id, "global_flashcard_id": global_card.id}
-            )
+            user_card = await UserFlashcard.find_one(query)
             if user_card is None:
                 raise
             await user_card.set({"status": FlashcardStatus.CONFIRMED})
@@ -83,14 +82,6 @@ async def confirm_card(
         audio_base64=global_card.audio_base64,
         status=user_card.status,
     )
-
-
-class CardAudioNotFoundError(Exception):
-    pass
-
-
-class FlashcardDeleteNotFoundError(Exception):
-    pass
 
 
 async def delete_card(user_id: uuid.UUID, card_id: uuid.UUID) -> DeleteFlashcardResponse:
@@ -126,12 +117,9 @@ async def list_card_page(
     if not 1 <= limit <= 100 or offset < 0:
         raise ValueError("Invalid pagination bounds")
     query: dict[str, object] = {"user_id": user_id}
-    if review_filter == "new":
-        query["repetitions"] = 0
-    elif review_filter == "reviewed":
-        query["repetitions"] = {"$gt": 0}
-    search = q.strip() if q else ""
-    if search:
+    if review_filter != "all":
+        query["repetitions"] = 0 if review_filter == "new" else {"$gt": 0}
+    if search := (q.strip() if q else ""):
         pattern = {"$regex": re.escape(search), "$options": "i"}
         matched = (
             await GlobalFlashcard.find({"$or": [{"keyword": pattern}, {"meaning_vi": pattern}]})
@@ -157,19 +145,16 @@ async def list_card_page(
     )
     global_map = {card.id: card for card in global_cards}
     image_urls = await card_image_urls(user_cards)
-    items = []
-    for card in user_cards:
-        content = global_map.get(card.global_flashcard_id)
-        if content is None:
-            continue
-        items.append(
-            FlashcardItemResponse(
-                **card_fields(card, content, image_urls.get(card.id)),
-                global_flashcard_id=content.id,
-                audio_base64=None,
-                status=card.status,
-            )
+    items = [
+        FlashcardItemResponse(
+            **card_fields(card, content, image_urls.get(card.id)),
+            global_flashcard_id=content.id,
+            audio_base64=None,
+            status=card.status,
         )
+        for card in user_cards
+        if (content := global_map.get(card.global_flashcard_id)) is not None
+    ]
     next_offset = offset + len(user_cards)
     return FlashcardPageResponse(
         items=items, total=total, next_offset=next_offset if next_offset < total else None
@@ -179,5 +164,4 @@ async def list_card_page(
 async def list_cards(
     user_id: uuid.UUID, *, limit: int = 50, offset: int = 0
 ) -> list[FlashcardItemResponse]:
-    """Bounded legacy array response. New clients use list_card_page."""
     return (await list_card_page(user_id, limit=limit, offset=offset)).items

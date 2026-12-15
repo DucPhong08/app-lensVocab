@@ -9,15 +9,13 @@ from app.models.flashcard import FlashcardStatus, GlobalFlashcard, UserFlashcard
 
 
 class ConfirmFlashcardRequest(BaseModel):
-    # Legacy content fields are ignored: only the server owns shared vocabulary.
     keyword: Annotated[
         str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=100)
     ]
 
 
-class FlashcardItemResponse(BaseModel):
+class CardItemBase(BaseModel):
     user_flashcard_id: uuid.UUID
-    global_flashcard_id: uuid.UUID
     keyword: str
     pronunciation: str | None
     meaning_vi: str
@@ -28,15 +26,19 @@ class FlashcardItemResponse(BaseModel):
     image_url: str | None = None
     image_style: Literal["photo", "sticker"] = "photo"
     has_image: bool = False
-    status: FlashcardStatus
     interval: int
     repetitions: int
     efactor: float
     next_review_date: str
 
 
+class FlashcardItemResponse(CardItemBase):
+    global_flashcard_id: uuid.UUID
+    status: FlashcardStatus
+
+
 class FlashcardText(BaseModel):
-    """Mongo projection: deliberately excludes stored audio and embeddings."""
+    """Mongo projection excluding stored audio and embeddings."""
 
     id: uuid.UUID = Field(alias="_id")
     keyword: str

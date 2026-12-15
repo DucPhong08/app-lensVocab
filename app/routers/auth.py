@@ -40,9 +40,13 @@ async def _enforce_auth_limit(request: Request, action: str) -> None:
         ) from exc
 
 
-@router.post("/auth/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/auth/register",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Register a new account",
+)
 async def register(request: Request, body: RegisterRequest) -> TokenResponse:
-    """Đăng ký tài khoản mới và trả về JWT Bearer token."""
     await _enforce_auth_limit(request, "register")
     try:
         user = await register_user(
@@ -50,40 +54,27 @@ async def register(request: Request, body: RegisterRequest) -> TokenResponse:
         )
     except UsernameAlreadyRegisteredError as exc:
         raise HTTPException(status_code=409, detail="USERNAME_ALREADY_REGISTERED") from exc
-    except EmailAlreadyRegisteredError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="EMAIL_ALREADY_REGISTERED",
-        )
-
-    token = create_access_token(user.id)
-    return TokenResponse(access_token=token)
+    except EmailAlreadyRegisteredError as exc:
+        raise HTTPException(status_code=400, detail="EMAIL_ALREADY_REGISTERED") from exc
+    return TokenResponse(access_token=create_access_token(user.id))
 
 
-@router.post("/auth/login", response_model=TokenResponse)
+@router.post("/auth/login", response_model=TokenResponse, summary="Sign in with username or email")
 async def login(request: Request, body: LoginRequest) -> TokenResponse:
-    """Đăng nhập bằng username hoặc email tài khoản cũ và mật khẩu và trả về JWT Bearer token."""
     await _enforce_auth_limit(request, "login")
     try:
         user = await authenticate_user(body.username, body.password)
-    except InvalidCredentialsError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="INVALID_CREDENTIALS",
-        )
-    except UserInactiveError:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="USER_INACTIVE",
-        )
-
-    token = create_access_token(user.id)
-    return TokenResponse(access_token=token)
+    except InvalidCredentialsError as exc:
+        raise HTTPException(status_code=401, detail="INVALID_CREDENTIALS") from exc
+    except UserInactiveError as exc:
+        raise HTTPException(status_code=403, detail="USER_INACTIVE") from exc
+    return TokenResponse(access_token=create_access_token(user.id))
 
 
-@router.get("/auth/me", response_model=UserMeResponse)
+@router.get(
+    "/auth/me", response_model=UserMeResponse, summary="Get current user profile and scan quota"
+)
 async def get_me(current_user: User = Depends(get_current_user)) -> UserMeResponse:
-    """Lấy thông tin người dùng hiện tại và hạn mức quét còn lại."""
     response = UserMeResponse.model_validate(current_user, from_attributes=True)
     response.google_linked = bool(current_user.google_sub)
     preferences, quota_left = await read_preferences_and_quota(current_user)
@@ -94,7 +85,7 @@ async def get_me(current_user: User = Depends(get_current_user)) -> UserMeRespon
     return response
 
 
-@router.post("/auth/google", response_model=TokenResponse)
+@router.post("/auth/google", response_model=TokenResponse, summary="Sign in with Google ID token")
 async def google_login(request: Request, body: GoogleLoginRequest) -> TokenResponse:
     await _enforce_auth_limit(request, "google")
     try:
@@ -106,7 +97,7 @@ async def google_login(request: Request, body: GoogleLoginRequest) -> TokenRespo
     return TokenResponse(access_token=create_access_token(user.id))
 
 
-@router.post("/auth/google/link")
+@router.post("/auth/google/link", summary="Link Google identity to current account")
 async def google_link(
     body: GoogleLoginRequest, current_user: User = Depends(get_current_user)
 ) -> dict[str, str]:
@@ -114,7 +105,7 @@ async def google_link(
         await link_google(current_user, body.id_token)
         return {"message": "GOOGLE_ACCOUNT_LINKED"}
     except GoogleAuthError as exc:
-        # An invalid Google payload must not look like an expired app session.
+        # Invalid Google token must not masquerade as an expired app JWT (401).
         raise HTTPException(
             status_code=400 if exc.status == 401 else exc.status, detail=str(exc)
         ) from exc

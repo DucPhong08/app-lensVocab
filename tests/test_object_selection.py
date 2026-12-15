@@ -7,7 +7,7 @@ from jose import jwt
 from app.config import settings
 from app.models.setting import SystemSetting
 from app.models.user import User
-from app.schemas.scan_settings import ScanSettings
+from app.schemas.vision import ScanSettings
 from app.services import vision_selection_service as selection
 from app.services.ai_service import BoundingBox, RekognitionLabel, VisionResult
 from app.services.auth_service import decode_access_token

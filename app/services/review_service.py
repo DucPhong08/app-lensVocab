@@ -18,61 +18,42 @@ from app.services.tier_service import review_goal
 
 
 class FlashcardNotFoundError(Exception):
-    """Không tìm thấy thẻ hoặc không thuộc sở hữu của người dùng."""
+    pass
 
+
+class ReviewConflictError(Exception):
     pass
 
 
 async def fetch_today_queue(current_user: User) -> list[ReviewCardResponse]:
-    """Lấy danh sách các thẻ cần ôn hôm nay theo thuật toán SM-2 và trần chống nản."""
-    today = datetime.now(UTC).date()
-
-    # Cắt hàng đợi theo mục tiêu của user và trần quy định của gói cước
-    sys_settings = await fetch_system_settings()
-    effective_cap = review_goal(current_user, sys_settings)
-
+    effective_cap = review_goal(current_user, await fetch_system_settings())
     if effective_cap <= 0:
         return []
-
-    sliced_cards = (
+    due_cards = (
         await UserFlashcard.find(
             {
                 "user_id": current_user.id,
                 "status": FlashcardStatus.CONFIRMED,
-                "next_review_date": {"$lte": today},
+                "next_review_date": {"$lte": datetime.now(UTC).date()},
             }
         )
         .sort([("next_review_date", 1), ("_id", 1)])
         .limit(effective_cap)
         .to_list()
     )
-    if not sliced_cards:
+    if not due_cards:
         return []
-
-    global_ids = [card.global_flashcard_id for card in sliced_cards]
+    global_ids = [card.global_flashcard_id for card in due_cards]
     global_cards = (
         await GlobalFlashcard.find({"_id": {"$in": global_ids}}).project(FlashcardText).to_list()
     )
     global_map = {gc.id: gc for gc in global_cards}
-    image_urls = await card_image_urls(sliced_cards)
-
-    result: list[ReviewCardResponse] = []
-    for uc in sliced_cards:
-        gc = global_map.get(uc.global_flashcard_id)
-        if not gc:
-            continue
-        result.append(
-            ReviewCardResponse(
-                **card_fields(uc, gc, image_urls.get(uc.id)),
-                audio_base64=None,
-            )
-        )
-
-    return result
-
-
-class ReviewConflictError(Exception):
-    pass
+    image_urls = await card_image_urls(due_cards)
+    return [
+        ReviewCardResponse(**card_fields(uc, gc, image_urls.get(uc.id)), audio_base64=None)
+        for uc in due_cards
+        if (gc := global_map.get(uc.global_flashcard_id)) is not None
+    ]
 
 
 async def submit_review(
@@ -81,7 +62,7 @@ async def submit_review(
     quality: int,
     review_id: uuid.UUID | None = None,
 ) -> SubmitReviewResponse:
-    """Commit card + log together; replays return the original grading result."""
+    """Commit card and review log atomically; idempotently replay matching review_id."""
     query = {"user_id": user_id, "review_id": review_id}
 
     def replay(log: ReviewLog) -> SubmitReviewResponse:
@@ -94,30 +75,26 @@ async def submit_review(
         return SubmitReviewResponse.model_validate(log.result)
 
     async def grade(session) -> SubmitReviewResponse:
-        if review_id is not None:
-            previous = await ReviewLog.find_one(query, session=session)
-            if previous is not None:
-                return replay(previous)
+        if review_id is not None and (prev := await ReviewLog.find_one(query, session=session)):
+            return replay(prev)
         card = await UserFlashcard.get(user_flashcard_id, session=session)
         if not card or card.user_id != user_id:
             raise FlashcardNotFoundError("FLASHCARD_NOT_FOUND")
 
-        result = compute_sm2(
-            quality=quality,
-            interval=card.interval,
-            repetitions=card.repetitions,
-            efactor=card.efactor,
-        )
+        res = compute_sm2(quality, card.interval, card.repetitions, card.efactor)
         response = SubmitReviewResponse(
             user_flashcard_id=card.id,
-            interval_after=result.interval,
-            repetitions_after=result.repetitions,
-            efactor_after=result.efactor,
-            next_review_date=result.next_review_date.isoformat(),
-            message="Ôn tập thành công!"
-            if quality >= 3
-            else "Đã ghi nhận, từ này sẽ xuất hiện lại vào ngày mai!",
+            interval_after=res.interval,
+            repetitions_after=res.repetitions,
+            efactor_after=res.efactor,
+            next_review_date=res.next_review_date.isoformat(),
+            message=(
+                "Ôn tập thành công!"
+                if quality >= 3
+                else "Đã ghi nhận, từ này sẽ xuất hiện lại vào ngày mai!"
+            ),
         )
+        now = datetime.now(UTC)
         log = ReviewLog.model_construct(
             id=uuid.uuid4(),
             user_id=user_id,
@@ -126,17 +103,14 @@ async def submit_review(
             result=response.model_dump(mode="json"),
             quality=quality,
             interval_before=card.interval,
-            interval_after=result.interval,
+            interval_after=res.interval,
             efactor_before=card.efactor,
-            efactor_after=result.efactor,
-            reviewed_at=datetime.now(UTC),
+            efactor_after=res.efactor,
+            reviewed_at=now,
         )
-        card.interval = result.interval
-        card.repetitions = result.repetitions
-        card.efactor = result.efactor
-        card.next_review_date = result.next_review_date
+        card.interval, card.repetitions, card.efactor = res.interval, res.repetitions, res.efactor
+        card.next_review_date, card.last_reviewed_at = res.next_review_date, now
         card.total_reviews += 1
-        card.last_reviewed_at = log.reviewed_at
         await card.save(session=session)
         await log.insert(session=session)
         return response
@@ -145,9 +119,6 @@ async def submit_review(
         try:
             return await session.with_transaction(grade)
         except DuplicateKeyError:
-            # A concurrent replay may win the unique review ID after our snapshot.
-            if review_id is not None:
-                previous = await ReviewLog.find_one(query)
-                if previous is not None:
-                    return replay(previous)
+            if review_id is not None and (prev := await ReviewLog.find_one(query)):
+                return replay(prev)
             raise

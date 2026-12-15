@@ -15,10 +15,7 @@ class SystemSetting(Document):
     vision_confidence_threshold: float = 0.50
     semantic_similarity_threshold: float = 0.85
     maintenance_mode: bool = False
-    max_detected_objects: int = Field(
-        default=5, ge=1, le=10, description="Trần tối đa số vật thể hệ thống cho phép quét"
-    )
-
+    max_detected_objects: int = Field(default=5, ge=1, le=10)
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     class Settings:

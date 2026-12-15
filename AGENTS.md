@@ -15,7 +15,7 @@ Welcome! This document provides immediate context, operational rules, and archit
 - **AI Services (AWS SDK Boto3 >= 1.36.0):**
   - AWS Rekognition: Object & label detection
   - AWS Bedrock: `amazon.nova-lite-v1:0` (vocabulary & contextual examples generation)
-  - AWS Bedrock Embeddings: `amazon.titan-embed-text-v2:0` (1024-dimensional semantic vectors)
+  - AWS Bedrock Embeddings: `amazon.titan-embed-text-v2:0` (legacy config/nullable schema field only; runtime cache uses exact Redis/MongoDB lookup)
   - AWS Polly: Text-to-speech audio synthesis (`Joanna` standard voice)
 - **Linter & Code Style:** Ruff >= 0.6.0 (target Python 3.12, line length 100)
 
@@ -25,10 +25,11 @@ Welcome! This document provides immediate context, operational rules, and archit
 
 | Directory / Module | Responsibility |
 | :--- | :--- |
-| [`app/main.py`](file:///home/phong/Môn%20học/app-LensVocab/app/main.py) | FastAPI application entrypoint, lifespan event (Beanie & Redis lifecycle), middleware, exception handlers. |
+| [`app/main.py`](file:///home/phong/Môn%20học/app-LensVocab/app/main.py) | FastAPI application entrypoint, lifespan event (Beanie & Redis lifecycle), latency header middleware, exception handlers, and `/api` OpenAPI docs. |
+| [`app/bootstrap.py`](file:///home/phong/Môn%20học/app-LensVocab/app/bootstrap.py), [`app/database.py`](file:///home/phong/Môn%20học/app-LensVocab/app/database.py), [`app/redis_client.py`](file:///home/phong/Môn%20học/app-LensVocab/app/redis_client.py) | Motor client singleton, partial-index bootstrap & Beanie initialization, and per-event-loop Redis pools with automatic async-generator loop teardown. |
 | [`app/models/`](file:///home/phong/Môn%20học/app-LensVocab/app/models) | **Beanie Documents (Active Record):** `User`, `GlobalFlashcard`, `UserFlashcard`, `ReviewLog`, `SystemSetting`. |
 | [`app/schemas/`](file:///home/phong/Môn%20học/app-LensVocab/app/schemas) | **API Contracts (Pydantic DTOs):** Request/Response schemas for `auth`, `flashcard`, `review`, `user`, `vision`, `admin`. |
-| [`app/services/`](file:///home/phong/Môn%20học/app-LensVocab/app/services) | **Pure Business Services:** `ai_service`, `auth_service`, `cache_service`, `degradation_service`, `flashcard_service`, `quota_service`, `review_service`, `sm2_service`, `tier_service`. |
+| [`app/services/`](file:///home/phong/Môn%20học/app-LensVocab/app/services) | **Business Services:** `ai_service`, `auth_service`, `cache_service`, `card_image_service`, `degradation_service`, `flashcard_service`, `google_auth_service`, `guest_quota_service`, `quota_service`, `review_service`, `sm2_service`, `sticker_service`, `system_setting_service`, `tier_service`, `user_service`, `vision_selection_service`, `vision_service`. |
 | [`app/routers/`](file:///home/phong/Môn%20học/app-LensVocab/app/routers) | **Thin HTTP Controllers:** Dependency injection, error translation, delegating to services (`auth`, `flashcards`, `review`, `users`, `vision`, `admin`). |
 | [`app/dependencies/`](file:///home/phong/Môn%20học/app-LensVocab/app/dependencies) | FastAPI authentication dependencies: `get_current_user`, `get_current_admin`. |
 | [`docs/`](file:///home/phong/Môn%20học/app-LensVocab/docs) | Architecture guides, vision pipeline, SM-2 spaced repetition specs, and optimization rollout notes. |
@@ -45,8 +46,7 @@ Run all commands using the local virtual environment `.venv`:
 | **Run All Tests** | `.venv/bin/python -m unittest discover tests` | `make test` |
 | **Linter Check** | `.venv/bin/ruff check .` | `make lint` |
 | **Format Code** | `.venv/bin/ruff format .` | `make format` |
-| **Full QA Gate** | `bash .agents/scripts/run-qa-check.sh` | — |
-| **Local Dependencies** | `docker compose up -d` | — |
+| **Local Dependencies** | `docker compose up -d mongodb redis` | — |
 
 ---
 
@@ -77,6 +77,6 @@ Only roles with active responsibilities in this backend service are activated:
 3. **Hard Technical Constraints:**
    - **100% `snake_case`:** Strictly enforce `snake_case` across all API JSON responses, database fields, and schemas.
    - **NO `app/repositories/`:** Use Beanie Active Record directly.
-   - **Vector Embedding Consistency:** Titan Embed v2 (1024 dimensions) is hardwired to MongoDB Atlas `vocab_embedding_index`.
+   - **Legacy Embedding Field Compatibility:** `GlobalFlashcard.embedding` and `VECTOR_INDEX_NAME` remain nullable/compatible for existing deployments, while runtime vocabulary lookup uses exact keyword matching (`Redis` -> `MongoDB` -> `Nova Lite` + `Polly`).
    - **NO bare `git`:** Always use `rtk git <command>` (e.g. `rtk git status`, `rtk git commit`).
    - **Offline Unit Tests:** Use `User.model_construct(...)` instead of `User(...)` to prevent `CollectionWasNotInitialized` errors when MongoDB is offline.

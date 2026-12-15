@@ -6,8 +6,8 @@ from typing import Annotated
 from pydantic import AliasChoices, BaseModel, Field, StringConstraints, field_validator
 
 from app.models.user import AccountTier, UserPreferences
-from app.schemas.scan_settings import ScanSettings
 from app.schemas.user import PreferenceLimits
+from app.schemas.vision import ScanSettings
 
 _EMAIL_PATTERN = r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$"
 Username = Annotated[
@@ -19,6 +19,9 @@ Username = Annotated[
         max_length=30,
         pattern=r"^[a-z0-9][a-z0-9_.]{2,29}$",
     ),
+]
+LoginIdentity = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_lower=True, min_length=1, max_length=254)
 ]
 
 
@@ -47,15 +50,8 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str = Field(
-        validation_alias=AliasChoices("username", "email"), min_length=1, max_length=254
-    )
+    username: LoginIdentity = Field(validation_alias=AliasChoices("username", "email"))
     password: str = Field(max_length=256, repr=False)
-
-    @field_validator("username", mode="before")
-    @classmethod
-    def normalize_identity(cls, value):
-        return value.strip().lower() if isinstance(value, str) else value
 
 
 class GoogleLoginRequest(BaseModel):
