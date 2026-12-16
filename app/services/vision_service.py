@@ -11,7 +11,7 @@ from app.config import settings
 from app.models.setting import SystemSetting
 from app.models.user import User
 from app.schemas.vision import BoundingBoxSchema, ScanResponse
-from app.services.ai_service import detect_image_labels
+from app.services.ai_service import detect_image_labels, rekognition_error_detail
 from app.services.cache_service import get_flashcard, stream_flashcard
 from app.services.degradation_service import DegradationResult, evaluate_vision_result
 from app.services.system_setting_service import fetch_system_settings
@@ -124,13 +124,7 @@ async def execute_vision_stream(
     try:
         scan = await _analyze_image(image_bytes, current_user, sys_cfg)
     except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "")
-        detail = (
-            "INVALID_IMAGE_DATA"
-            if code in ("InvalidImageFormatException", "ImageTooLargeException")
-            else "AWS_VISION_UNAVAILABLE"
-        )
-        yield _format_sse("error", {"step": "ERROR", "detail": detail})
+        yield _format_sse("error", {"step": "ERROR", "detail": rekognition_error_detail(exc)})
         return
     except BotoCoreError as exc:
         logger.error("aws_stream_rekognition_failed: %s", exc)

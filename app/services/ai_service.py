@@ -165,6 +165,23 @@ class BedrockOutputError(Exception):
     """Raised on malformed Bedrock JSON so tenacity retries schema errors without duplicating SDK retries."""
 
 
+_BEDROCK_RETRY = retry(
+    reraise=True,
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=8),
+    retry=retry_if_exception_type(BedrockOutputError),
+)
+
+
+def rekognition_error_detail(exc: ClientError) -> str:
+    code = exc.response.get("Error", {}).get("Code", "")
+    return (
+        "INVALID_IMAGE_DATA"
+        if code in {"InvalidImageFormatException", "ImageTooLargeException"}
+        else "AWS_VISION_UNAVAILABLE"
+    )
+
+
 @dataclass
 class BoundingBox:
     width: float
@@ -337,12 +354,7 @@ def _converse_json(system_prompt: str, user_prompt: str, max_tokens: int) -> dic
     return _extract_json(response["output"]["message"]["content"][0]["text"])
 
 
-@retry(
-    reraise=True,
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=8),
-    retry=retry_if_exception_type(BedrockOutputError),
-)
+@_BEDROCK_RETRY
 def _sync_generate_content(keyword: str) -> GeneratedFlashcard:
     data = _converse_json(_SYSTEM_PROMPT, _USER_PROMPT_TEMPLATE.format(keyword=keyword), 200)
     try:
@@ -382,12 +394,7 @@ async def synthesize_speech(
     return await _run_aws(_sync_synthesize_speech, text, voice_id, engine)
 
 
-@retry(
-    reraise=True,
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=2, max=8),
-    retry=retry_if_exception_type(BedrockOutputError),
-)
+@_BEDROCK_RETRY
 def _sync_fallback_keyword(description: str) -> str | None:
     data = _converse_json(
         _FALLBACK_SYSTEM_PROMPT, _FALLBACK_PROMPT_TEMPLATE.format(description=description), 100

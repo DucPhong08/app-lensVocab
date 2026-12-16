@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncGenerator
+from typing import TYPE_CHECKING
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -12,7 +13,7 @@ from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.redis_client import get_redis
 from app.schemas.vision import ScanResponse, SelectObjectRequest
-from app.services.ai_service import BedrockOutputError
+from app.services.ai_service import BedrockOutputError, rekognition_error_detail
 from app.services.guest_quota_service import (
     GuestScanLimitError,
     consume_guest_quota,
@@ -31,6 +32,11 @@ from app.services.vision_selection_service import (
     select_object,
 )
 from app.services.vision_service import _format_sse, execute_vision_scan, execute_vision_stream
+
+if TYPE_CHECKING:
+    from redis.asyncio import Redis
+
+    from app.models.setting import SystemSetting
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -77,13 +83,23 @@ def scan_http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=503, detail="REDIS_CONNECTION_FAILED")
     if isinstance(exc, BedrockOutputError):
         return HTTPException(status_code=502, detail="AI_CONTENT_INVALID")
-    if isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in {
-        "InvalidImageFormatException",
-        "ImageTooLargeException",
-    }:
+    if isinstance(exc, ClientError) and rekognition_error_detail(exc) == "INVALID_IMAGE_DATA":
         return HTTPException(status_code=400, detail="INVALID_IMAGE_DATA")
     logger.warning("scan_aws_failure type=%s", type(exc).__name__)
     return HTTPException(status_code=502, detail="AWS_VISION_UNAVAILABLE")
+
+
+async def _prepare_user_scan(
+    file: UploadFile, current_user: User
+) -> tuple[bytes, Redis, SystemSetting]:
+    try:
+        image_bytes = await read_validated_image(file)
+        redis = get_redis()
+        sys_cfg = (await fetch_system_settings()).model_copy(deep=True)
+        await check_and_consume_quota(current_user, redis, system_settings=sys_cfg)
+    except _SCAN_ERRORS as exc:
+        raise scan_http_error(exc) from exc
+    return image_bytes, redis, sys_cfg
 
 
 @router.post("/scan/guest", response_model=ScanResponse, summary="Trial photo scan for guests")
@@ -102,17 +118,12 @@ async def scan_image_guest(request: Request, file: UploadFile = File(...)) -> Sc
 async def scan_image(
     file: UploadFile = File(...), current_user: User = Depends(get_current_user)
 ) -> ScanResponse:
-    image_bytes = await read_validated_image(file)
-    redis = get_redis()
-    charged, sys_cfg = False, None
+    image_bytes, redis, sys_cfg = await _prepare_user_scan(file, current_user)
     try:
-        sys_cfg = (await fetch_system_settings()).model_copy(deep=True)
-        await check_and_consume_quota(current_user, redis, system_settings=sys_cfg)
-        charged = True
         return await execute_vision_scan(image_bytes, current_user, redis, system_settings=sys_cfg)
     except _SCAN_ERRORS as exc:
         err = scan_http_error(exc)
-        if charged and err.status_code == 502:
+        if err.status_code == 502:
             await refund_quota(current_user, system_settings=sys_cfg)
         raise err from exc
 
@@ -121,13 +132,7 @@ async def scan_image(
 async def scan_image_stream(
     file: UploadFile = File(...), current_user: User = Depends(get_current_user)
 ) -> StreamingResponse:
-    image_bytes = await read_validated_image(file)
-    redis = get_redis()
-    try:
-        sys_cfg = (await fetch_system_settings()).model_copy(deep=True)
-        await check_and_consume_quota(current_user, redis, system_settings=sys_cfg)
-    except _SCAN_ERRORS as exc:
-        raise scan_http_error(exc) from exc
+    image_bytes, redis, sys_cfg = await _prepare_user_scan(file, current_user)
 
     async def events() -> AsyncGenerator[str, None]:
         try:

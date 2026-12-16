@@ -130,12 +130,18 @@ def _active(user: User) -> User:
     return user
 
 
-async def authenticate_google(token: str) -> User:
-    identity = await verify_google_token(token)
+async def _find_existing_google_user(identity: GoogleIdentity) -> User | None:
     if (existing := await User.find_one({"google_sub": identity.subject})) is not None:
         return _active(existing)
     if identity.email and await User.find_one({"email": identity.email}) is not None:
         raise GoogleAuthError("GOOGLE_ACCOUNT_LINK_REQUIRED", 409)
+    return None
+
+
+async def authenticate_google(token: str) -> User:
+    identity = await verify_google_token(token)
+    if (existing := await _find_existing_google_user(identity)) is not None:
+        return existing
     user = User(
         username=f"g_{uuid.uuid4().hex[:20]}",
         email=identity.email,
@@ -146,10 +152,8 @@ async def authenticate_google(token: str) -> User:
     try:
         await user.insert()
     except DuplicateKeyError as exc:
-        if (existing := await User.find_one({"google_sub": identity.subject})) is not None:
-            return _active(existing)
-        if identity.email and await User.find_one({"email": identity.email}) is not None:
-            raise GoogleAuthError("GOOGLE_ACCOUNT_LINK_REQUIRED", 409) from exc
+        if (existing := await _find_existing_google_user(identity)) is not None:
+            return existing
         raise GoogleAuthError("GOOGLE_ACCOUNT_CONFLICT", 409) from exc
     return user
 

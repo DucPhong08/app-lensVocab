@@ -69,6 +69,10 @@ def _error_response(
     )
 
 
+def _image_too_large_response() -> JSONResponse:
+    return _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+
+
 MAX_REQUEST_BODY_BYTES = 6 * 1024 * 1024
 
 
@@ -101,7 +105,7 @@ class _ProcessTimeMiddleware:
                 except ValueError:
                     too_large = True
                 if too_large:
-                    resp = _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+                    resp = _image_too_large_response()
                     await resp(scope, receive, send_timed)
                     return
                 break
@@ -123,7 +127,7 @@ class _ProcessTimeMiddleware:
             await self.app(scope, receive_bounded, send_timed)
         except MultiPartException:
             if not response_started and scope.get("_body_too_large"):
-                resp = _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+                resp = _image_too_large_response()
                 await resp(scope, receive, send_timed)
             else:
                 raise
@@ -186,7 +190,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         if request.scope.get("_body_too_large"):
-            return _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+            return _image_too_large_response()
         phrase = (
             HTTPStatus(exc.status_code).phrase
             if exc.status_code in HTTPStatus._value2member_map_
@@ -203,7 +207,7 @@ def create_app() -> FastAPI:
     @app.exception_handler(MultiPartException)
     async def multipart_exception_handler(request: Request, exc: MultiPartException):
         if request.scope.get("_body_too_large"):
-            return _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+            return _image_too_large_response()
         return _error_response(400, exc.message, HTTPStatus(400).phrase)
 
     @app.exception_handler(RequestValidationError)

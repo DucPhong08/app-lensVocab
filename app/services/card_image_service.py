@@ -22,7 +22,7 @@ from pymongo.errors import PyMongoError
 from app.config import settings
 from app.memory import trim_botocore_session, trim_memory
 from app.models.flashcard import UserFlashcard
-from app.schemas.flashcard import CardImageResponse, CropBox
+from app.schemas.flashcard import CardImageResponse, CropBox, card_image_style
 from app.services.sticker_service import StickerError, sticker
 
 logger = logging.getLogger(__name__)
@@ -146,8 +146,12 @@ def owned_image_key(card: UserFlashcard) -> bool:
     return bool(re.fullmatch(re.escape(prefix) + r"[0-9a-f]{32}\.(jpg|png)", card.image_key))
 
 
+def _style_limit(style: str) -> dict[str, Any]:
+    return _STYLE_LIMITS["sticker" if style == "sticker" else "photo"]
+
+
 def prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "photo") -> bytes:
-    limit = _STYLE_LIMITS["sticker" if style == "sticker" else "photo"]
+    limit = _style_limit(style)
     if not limit["gate"].acquire(blocking=False):
         raise CardImageError(limit["error_code"], 429)
     try:
@@ -313,7 +317,7 @@ async def get_card_image(user_id: uuid.UUID, card_id: uuid.UUID) -> CardImageRes
     return CardImageResponse(
         image_url=await asyncio.to_thread(_signed_url, card),
         has_image=True,
-        image_style="sticker" if (card.image_key or "").endswith(".png") else "photo",
+        image_style=card_image_style(card.image_key),
     )
 
 
@@ -434,7 +438,7 @@ async def _prepare_image_bounded(
     data: bytes, crop: CropBox | None = None, *, style: str = "photo"
 ) -> bytes:
     loop = asyncio.get_running_loop()
-    limit = _STYLE_LIMITS["sticker" if style == "sticker" else "photo"]
+    limit = _style_limit(style)
     semaphores = limit["semaphores"]
     for stale in [lp for lp in semaphores if lp.is_closed()]:
         semaphores.pop(stale, None)

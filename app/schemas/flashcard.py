@@ -49,6 +49,10 @@ class FlashcardText(BaseModel):
     related_words: list[str] = []
 
 
+def card_image_style(image_key: str | None) -> Literal["photo", "sticker"]:
+    return "sticker" if (image_key or "").endswith(".png") else "photo"
+
+
 def card_fields(
     card: UserFlashcard, content: FlashcardText | GlobalFlashcard, image_url: str | None
 ) -> dict[str, object]:
@@ -62,7 +66,7 @@ def card_fields(
         "related_words": content.related_words,
         "image_url": image_url,
         "has_image": bool(card.image_key),
-        "image_style": "sticker" if (card.image_key or "").endswith(".png") else "photo",
+        "image_style": card_image_style(card.image_key),
         "interval": card.interval,
         "repetitions": card.repetitions,
         "efactor": card.efactor,

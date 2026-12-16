@@ -106,6 +106,24 @@ async def get_card_audio(user_id: uuid.UUID, card_id: uuid.UUID) -> FlashcardAud
     return audio
 
 
+async def hydrate_user_cards(
+    cards: list[UserFlashcard],
+) -> list[tuple[UserFlashcard, FlashcardText, str | None]]:
+    if not cards:
+        return []
+    global_ids = [card.global_flashcard_id for card in cards]
+    global_cards = (
+        await GlobalFlashcard.find({"_id": {"$in": global_ids}}).project(FlashcardText).to_list()
+    )
+    global_map = {card.id: card for card in global_cards}
+    image_urls = await card_image_urls(cards)
+    return [
+        (card, content, image_urls.get(card.id))
+        for card in cards
+        if (content := global_map.get(card.global_flashcard_id)) is not None
+    ]
+
+
 async def list_card_page(
     user_id: uuid.UUID,
     *,
@@ -139,21 +157,14 @@ async def list_card_page(
     )
     if not user_cards:
         return FlashcardPageResponse(items=[], total=total, next_offset=None)
-    global_ids = [card.global_flashcard_id for card in user_cards]
-    global_cards = (
-        await GlobalFlashcard.find({"_id": {"$in": global_ids}}).project(FlashcardText).to_list()
-    )
-    global_map = {card.id: card for card in global_cards}
-    image_urls = await card_image_urls(user_cards)
     items = [
         FlashcardItemResponse(
-            **card_fields(card, content, image_urls.get(card.id)),
+            **card_fields(card, content, image_url),
             global_flashcard_id=content.id,
             audio_base64=None,
             status=card.status,
         )
-        for card in user_cards
-        if (content := global_map.get(card.global_flashcard_id)) is not None
+        for card, content, image_url in await hydrate_user_cards(user_cards)
     ]
     next_offset = offset + len(user_cards)
     return FlashcardPageResponse(

@@ -6,12 +6,12 @@ from datetime import UTC, datetime
 from pymongo.errors import DuplicateKeyError
 
 from app.database import get_motor_client
-from app.models.flashcard import FlashcardStatus, GlobalFlashcard, UserFlashcard
+from app.models.flashcard import FlashcardStatus, UserFlashcard
 from app.models.review import ReviewLog
 from app.models.user import User
-from app.schemas.flashcard import FlashcardText, card_fields
+from app.schemas.flashcard import card_fields
 from app.schemas.review import ReviewCardResponse, SubmitReviewResponse
-from app.services.card_image_service import card_image_urls
+from app.services.flashcard_service import hydrate_user_cards
 from app.services.sm2_service import compute_sm2
 from app.services.system_setting_service import fetch_system_settings
 from app.services.tier_service import review_goal
@@ -43,16 +43,9 @@ async def fetch_today_queue(current_user: User) -> list[ReviewCardResponse]:
     )
     if not due_cards:
         return []
-    global_ids = [card.global_flashcard_id for card in due_cards]
-    global_cards = (
-        await GlobalFlashcard.find({"_id": {"$in": global_ids}}).project(FlashcardText).to_list()
-    )
-    global_map = {gc.id: gc for gc in global_cards}
-    image_urls = await card_image_urls(due_cards)
     return [
-        ReviewCardResponse(**card_fields(uc, gc, image_urls.get(uc.id)), audio_base64=None)
-        for uc in due_cards
-        if (gc := global_map.get(uc.global_flashcard_id)) is not None
+        ReviewCardResponse(**card_fields(uc, gc, image_url), audio_base64=None)
+        for uc, gc, image_url in await hydrate_user_cards(due_cards)
     ]
 
 
