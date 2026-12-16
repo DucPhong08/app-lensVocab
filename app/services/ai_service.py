@@ -17,10 +17,14 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from app.config import settings
+from app.memory import trim_botocore_session
 
 logger = logging.getLogger(__name__)
 _BOTO_CONFIG = Config(
-    retries={"max_attempts": 2, "mode": "adaptive"}, read_timeout=15, connect_timeout=5
+    retries={"max_attempts": 2, "mode": "adaptive"},
+    read_timeout=15,
+    connect_timeout=5,
+    max_pool_connections=6,
 )
 _client_lock = Lock()
 _clients: dict[str, object] = {}
@@ -104,14 +108,17 @@ def _get_boto3_session() -> boto3.Session:
 
 @lru_cache(maxsize=1)
 def _get_bedrock_session() -> boto3.Session:
-    return _new_session(settings.AWS_EMBEDDING_REGION or settings.AWS_REGION)
+    region = settings.AWS_EMBEDDING_REGION or settings.AWS_REGION
+    return _get_boto3_session() if region == settings.AWS_REGION else _new_session(region)
 
 
 def _get_aws_executor() -> ThreadPoolExecutor:
     global _aws_executor
     with _client_lock:
         if _aws_executor is None:
-            _aws_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="aws-io")
+            _aws_executor = ThreadPoolExecutor(
+                max_workers=settings.AWS_MAX_WORKERS, thread_name_prefix="aws-io"
+            )
         return _aws_executor
 
 
@@ -127,6 +134,7 @@ def _get_aws_client(service: str, *, bedrock: bool = False):
         if key not in _clients:
             session = _get_bedrock_session() if bedrock else _get_boto3_session()
             _clients[key] = session.client(service, config=_BOTO_CONFIG)
+            trim_botocore_session(session)
         return _clients[key]
 
 

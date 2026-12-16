@@ -8,12 +8,14 @@ from contextlib import asynccontextmanager
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pymongo.errors import PyMongoError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.formparsers import MultiPartException
 
 from app.bootstrap import setup_beanie
 from app.database import close_motor_client, get_motor_client
@@ -67,8 +69,11 @@ def _error_response(
     )
 
 
+MAX_REQUEST_BODY_BYTES = 6 * 1024 * 1024
+
+
 class _ProcessTimeMiddleware:
-    """Attach X-Process-Time response latency header."""
+    """Attach X-Process-Time header and reject oversized request bodies before spooling."""
 
     def __init__(self, app):
         self.app = app
@@ -78,15 +83,50 @@ class _ProcessTimeMiddleware:
             await self.app(scope, receive, send)
             return
         start = time.perf_counter()
+        response_started = False
 
         async def send_timed(message):
+            nonlocal response_started
             if message["type"] == "http.response.start":
+                response_started = True
                 elapsed = f"{(time.perf_counter() - start) * 1000:.2f}ms".encode("ascii")
                 headers = [*message.get("headers", []), (b"x-process-time", elapsed)]
                 message = {**message, "headers": headers}
             await send(message)
 
-        await self.app(scope, receive, send_timed)
+        for key, raw_value in scope.get("headers", ()):
+            if key == b"content-length":
+                try:
+                    too_large = int(raw_value) > MAX_REQUEST_BODY_BYTES
+                except ValueError:
+                    too_large = True
+                if too_large:
+                    resp = _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+                    await resp(scope, receive, send_timed)
+                    return
+                break
+
+        received_bytes = 0
+
+        async def receive_bounded():
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > MAX_REQUEST_BODY_BYTES:
+                    scope["_body_too_large"] = True
+                    # Raise MultiPartException so Starlette closes in-progress SpooledTemporaryFiles.
+                    raise MultiPartException("IMAGE_TOO_LARGE")
+            return message
+
+        try:
+            await self.app(scope, receive_bounded, send_timed)
+        except MultiPartException:
+            if not response_started and scope.get("_body_too_large"):
+                resp = _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+                await resp(scope, receive, send_timed)
+            else:
+                raise
 
 
 @asynccontextmanager
@@ -143,8 +183,10 @@ def create_app() -> FastAPI:
             logger.warning("readiness_check_failed type=%s", type(exc).__name__)
             return _error_response(503, "SERVICE_UNAVAILABLE", "Service Unavailable")
 
-    @app.exception_handler(HTTPException)
-    async def http_exception_handler(request: Request, exc: HTTPException):
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        if request.scope.get("_body_too_large"):
+            return _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
         phrase = (
             HTTPStatus(exc.status_code).phrase
             if exc.status_code in HTTPStatus._value2member_map_
@@ -157,6 +199,12 @@ def create_app() -> FastAPI:
             detail=exc.detail,
             headers=exc.headers,
         )
+
+    @app.exception_handler(MultiPartException)
+    async def multipart_exception_handler(request: Request, exc: MultiPartException):
+        if request.scope.get("_body_too_large"):
+            return _error_response(413, "IMAGE_TOO_LARGE", HTTPStatus(413).phrase)
+        return _error_response(400, exc.message, HTTPStatus(400).phrase)
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):

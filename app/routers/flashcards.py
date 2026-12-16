@@ -130,13 +130,19 @@ async def upload_flashcard_image(
     style: Literal["photo", "sticker"] = Form("photo"),
     current_user: User = Depends(get_current_user),
 ) -> CardImageResponse:
-    data = await read_validated_image(file)
     try:
         box = CropBox.model_validate_json(crop) if crop else None
     except ValidationError as exc:
+        await file.close()
         raise HTTPException(status_code=400, detail="INVALID_CROP_BOX") from exc
     try:
-        return await set_card_image(current_user.id, user_flashcard_id, data, box, style=style)
+        return await set_card_image(
+            current_user.id,
+            user_flashcard_id,
+            await read_validated_image(file),
+            box,
+            style=style,
+        )
     except CardImageError as exc:
         headers = {"Retry-After": "2"} if exc.status == 429 else None
         raise HTTPException(status_code=exc.status, detail=str(exc), headers=headers) from exc

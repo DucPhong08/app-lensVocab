@@ -62,6 +62,28 @@ class ImageProcessingTests(unittest.TestCase):
         with Image.open(io.BytesIO(images.prepare_image(photo((3200, 1600))))) as image:
             self.assertEqual(image.size, (1600, 800))
 
+    def test_large_exif_rotated_jpeg_subsamples_and_crops_expected_quadrant(self):
+        raw = Image.new("RGB", (4000, 3200), "red")
+        raw.paste("green", (2000, 0, 4000, 1600))
+        raw.paste("blue", (0, 1600, 2000, 3200))
+        raw.paste("yellow", (2000, 1600, 4000, 3200))
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[270] = "private camera metadata"
+        buf = io.BytesIO()
+        raw.save(buf, format="JPEG", exif=exif, quality=92)
+        crop = CropBox(left=0.5, top=0.5, width=0.5, height=0.5)
+        with patch(
+            "app.services.card_image_service.sticker", side_effect=lambda img: img.convert("RGBA")
+        ):
+            data = images.prepare_image(buf.getvalue(), crop, style="sticker")
+        with Image.open(io.BytesIO(data)) as out:
+            self.assertEqual(out.size, (614, 768))
+            r, g, b, _ = out.getpixel((300, 380))
+            self.assertGreater(g, r + 50)
+            self.assertGreater(g, b + 50)
+            self.assertEqual(dict(out.getexif()), {})
+
     def test_transparent_png_is_flattened_on_white(self):
         buffer = io.BytesIO()
         Image.new("RGBA", (10, 10), (255, 0, 0, 0)).save(buffer, "PNG")
@@ -236,6 +258,62 @@ class ImageRouteTests(unittest.IsolatedAsyncioTestCase):
             store.assert_not_awaited()
         finally:
             app.dependency_overrides.clear()
+
+    async def test_oversized_body_is_rejected_at_asgi_boundary_for_header_and_chunked_streams(self):
+        import gc
+        import warnings
+
+        pulled_extra_chunk = False
+
+        async def chunked_oversized():
+            nonlocal pulled_extra_chunk
+            yield (
+                b'--frame\r\nContent-Disposition: form-data; name="file"; filename="a.jpg"\r\n'
+                b"Content-Type: image/jpeg\r\n\r\n"
+            )
+            yield b"x" * (3 * 1024 * 1024)
+            yield b"y" * (3 * 1024 * 1024 + 1024)
+            pulled_extra_chunk = True
+            yield b"z" * (10 * 1024 * 1024)
+
+        async def chunked_json_oversized():
+            yield b'{"username":"'
+            yield b"a" * (6 * 1024 * 1024 + 1024)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                by_header = await client.post(
+                    "/vision/scan/guest",
+                    content=b"tiny",
+                    headers={"Content-Length": str(7 * 1024 * 1024)},
+                )
+                self.assertEqual(by_header.status_code, 413)
+                self.assertEqual(by_header.json()["detail"], "IMAGE_TOO_LARGE")
+                self.assertIn("x-process-time", by_header.headers)
+
+                by_stream = await client.post(
+                    "/vision/scan/guest",
+                    content=chunked_oversized(),
+                    headers={"Content-Type": "multipart/form-data; boundary=frame"},
+                )
+                self.assertEqual(by_stream.status_code, 413)
+                self.assertEqual(by_stream.json()["detail"], "IMAGE_TOO_LARGE")
+                self.assertIn("x-process-time", by_stream.headers)
+                self.assertFalse(pulled_extra_chunk)
+
+                by_json = await client.post(
+                    "/auth/login",
+                    content=chunked_json_oversized(),
+                    headers={"Content-Type": "application/json"},
+                )
+                self.assertEqual(by_json.status_code, 413)
+                self.assertEqual(by_json.json()["detail"], "IMAGE_TOO_LARGE")
+            gc.collect()
+        leaked = [w for w in caught if issubclass(w.category, ResourceWarning)]
+        self.assertEqual(leaked, [])
 
 
 class S3SDKContractTests(unittest.TestCase):

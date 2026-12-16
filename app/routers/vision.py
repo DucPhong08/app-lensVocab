@@ -48,14 +48,17 @@ _SCAN_ERRORS = (
 
 
 async def read_validated_image(file: UploadFile) -> bytes:
-    if not file.content_type or file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
-        raise HTTPException(status_code=400, detail="INVALID_IMAGE_FORMAT")
-    image_bytes = await file.read(MAX_IMAGE_SIZE_BYTES + 1)
-    if not image_bytes:
-        raise HTTPException(status_code=400, detail="FILE_EMPTY")
-    if len(image_bytes) > MAX_IMAGE_SIZE_BYTES:
-        raise HTTPException(status_code=413, detail="IMAGE_TOO_LARGE")
-    return image_bytes
+    try:
+        if not file.content_type or file.content_type.lower() not in ALLOWED_CONTENT_TYPES:
+            raise HTTPException(status_code=400, detail="INVALID_IMAGE_FORMAT")
+        image_bytes = await file.read(MAX_IMAGE_SIZE_BYTES + 1)
+        if not image_bytes:
+            raise HTTPException(status_code=400, detail="FILE_EMPTY")
+        if len(image_bytes) > MAX_IMAGE_SIZE_BYTES:
+            raise HTTPException(status_code=413, detail="IMAGE_TOO_LARGE")
+        return image_bytes
+    finally:
+        await file.close()
 
 
 def scan_http_error(exc: Exception) -> HTTPException:

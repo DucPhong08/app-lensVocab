@@ -11,8 +11,10 @@ class Settings(BaseSettings):
 
     MONGODB_URL: str = Field("mongodb://root:root@localhost:27017/?authSource=admin", repr=False)
     MONGODB_DB_NAME: str = "lensvocab"
+    MONGODB_MAX_POOL_SIZE: int = Field(10, ge=1, le=100)
 
     REDIS_URL: str = Field("redis://localhost:6379/0", repr=False)
+    REDIS_MAX_CONNECTIONS: int = Field(10, ge=1, le=100)
     REDIS_CACHE_TTL: int = 86400 * 7
     REDIS_QUOTA_TTL: int = 86400
 
@@ -38,7 +40,9 @@ class Settings(BaseSettings):
     POLLY_VOICE_ID: str = "Joanna"
     POLLY_OUTPUT_FORMAT: str = "mp3"
     POLLY_ENGINE: Literal["standard", "neural"] = "standard"
+    AWS_MAX_WORKERS: int = Field(4, ge=1, le=32)
 
+    STICKER_ENABLED: bool = True
     IMAGE_SEGMENTATION_MODEL_PATH: str = "models/u2netp.onnx"
 
     # Empty bucket disables personal card image uploads; optional B2 endpoint uses dedicated keys.

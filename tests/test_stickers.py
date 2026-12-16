@@ -84,3 +84,16 @@ class StickerTests(unittest.TestCase):
                 prepare_image(b"not-even-decoded", style="sticker")
         finally:
             images._sticker_gate.release()
+
+    def test_sticker_disabled_flag_skips_model_load_and_returns_503(self):
+        source = io.BytesIO()
+        Image.new("RGB", (16, 16), "blue").save(source, "PNG")
+        with (
+            patch.object(stickers.settings, "STICKER_ENABLED", False),
+            patch.object(stickers, "_get_session") as load_session,
+        ):
+            with self.assertRaises(CardImageError) as ctx:
+                prepare_image(source.getvalue(), style="sticker")
+        self.assertEqual(str(ctx.exception), "STICKER_MODEL_NOT_CONFIGURED")
+        self.assertEqual(ctx.exception.status, 503)
+        load_session.assert_not_called()

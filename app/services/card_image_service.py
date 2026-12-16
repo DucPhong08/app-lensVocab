@@ -20,6 +20,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from pymongo.errors import PyMongoError
 
 from app.config import settings
+from app.memory import trim_botocore_session, trim_memory
 from app.models.flashcard import UserFlashcard
 from app.schemas.flashcard import CardImageResponse, CropBox
 from app.services.sticker_service import StickerError, sticker
@@ -27,7 +28,7 @@ from app.services.sticker_service import StickerError, sticker
 logger = logging.getLogger(__name__)
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
-MAX_URL_CACHE_SIZE = 2048
+MAX_URL_CACHE_SIZE = 512
 CLEANUP_RETRY_DELAY = 0.1
 
 _client = None
@@ -94,12 +95,14 @@ def _s3_client():
                     signature_version="s3v4",
                     connect_timeout=3,
                     read_timeout=10,
+                    max_pool_connections=4,
                     retries={"max_attempts": 2},
                     s3={"addressing_style": "path" if endpoint else "virtual"},
                     request_checksum_calculation=checksum_mode,
                     response_checksum_validation=checksum_mode,
                 ),
             )
+            trim_botocore_session(boto3.DEFAULT_SESSION)
     return _client
 
 
@@ -158,45 +161,92 @@ def _prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "ph
         raise CardImageError("FILE_EMPTY")
     if len(data) > MAX_IMAGE_BYTES:
         raise CardImageError("IMAGE_TOO_LARGE", 413)
+    raw_pixels = 0
+    source: Image.Image | None = None
+    image: Image.Image | None = None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(data), formats=("JPEG", "PNG")) as source:
-                if source.width * source.height > MAX_IMAGE_PIXELS:
-                    raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413)
-                source.load()
-                # Rekognition rotates JPEG EXIF coordinates but leaves PNG coordinates raw.
-                image = ImageOps.exif_transpose(source) if source.format == "JPEG" else source
-                if crop is not None:
-                    w, h = image.size
-                    left, top = math.floor(crop.left * w), math.floor(crop.top * h)
-                    right = min(w, max(left + 1, math.ceil((crop.left + crop.width) * w)))
-                    bottom = min(h, max(top + 1, math.ceil((crop.top + crop.height) * h)))
-                    image = image.crop((left, top, right, bottom))
-                if source.format == "PNG":
-                    image = ImageOps.exif_transpose(image)
-                output = io.BytesIO()
-                if style == "sticker":
-                    try:
-                        sticker(image).save(output, format="PNG", compress_level=6)
-                    except StickerError as exc:
-                        raise CardImageError(str(exc), 503 if "MODEL" in str(exc) else 422) from exc
-                    return output.getvalue()
-                image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-                clean = Image.new("RGB", image.size, "white")
-                if image.mode in ("RGBA", "LA") or "transparency" in image.info:
-                    rgba = image.convert("RGBA")
-                    clean.paste(rgba, mask=rgba.getchannel("A"))
+            source = Image.open(io.BytesIO(data), formats=("JPEG", "PNG"))
+            raw_format = source.format
+            raw_pixels = source.width * source.height
+            if raw_pixels > MAX_IMAGE_PIXELS:
+                raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413)
+            target_max = 768 if style == "sticker" else 1600
+            if raw_format == "JPEG":
+                if crop is None:
+                    cw, ch = float(source.width), float(source.height)
                 else:
-                    clean.paste(image.convert("RGB"))
-                clean.save(output, format="JPEG", quality=85, optimize=True)
+                    transposed = source.getexif().get(274) in {5, 6, 7, 8}
+                    cw = source.width * (crop.height if transposed else crop.width)
+                    ch = source.height * (crop.width if transposed else crop.height)
+                # Subsample JPEG DCT blocks during decode so 12-20 MP photos avoid full RGBX bitmaps.
+                if (scale := max(cw, ch) / target_max) >= 2.0:
+                    source.draft(
+                        "RGB",
+                        (max(1, int(source.width / scale)), max(1, int(source.height / scale))),
+                    )
+            source.load()
+            # Rekognition rotates JPEG EXIF coordinates but leaves PNG coordinates raw.
+            if raw_format == "JPEG":
+                ImageOps.exif_transpose(source, in_place=True)
+            if crop is not None:
+                w, h = source.size
+                left, top = math.floor(crop.left * w), math.floor(crop.top * h)
+                right = min(w, max(left + 1, math.ceil((crop.left + crop.width) * w)))
+                bottom = min(h, max(top + 1, math.ceil((crop.top + crop.height) * h)))
+                image = source.crop((left, top, right, bottom))
+                source.close()
+                source = None
+            else:
+                image = source
+                source = None
+            if raw_format == "PNG":
+                ImageOps.exif_transpose(image, in_place=True)
+            image.thumbnail((target_max, target_max), Image.Resampling.LANCZOS)
+            has_alpha = image.mode in ("RGBA", "LA") or "transparency" in image.info
+            image.info.clear()
+            setattr(image, "_exif", None)
+            output = io.BytesIO()
+            if style == "sticker":
+                if raw_pixels >= 1_000_000:
+                    trim_memory()
+                try:
+                    cutout = sticker(image)
+                except StickerError as exc:
+                    raise CardImageError(str(exc), 503 if "MODEL" in str(exc) else 422) from exc
+                try:
+                    cutout.save(output, format="PNG", compress_level=6)
+                finally:
+                    if cutout is not image:
+                        cutout.close()
                 return output.getvalue()
+            if has_alpha:
+                rgba = image.convert("RGBA")
+                clean = Image.new("RGB", rgba.size, "white")
+                clean.paste(rgba, mask=rgba.getchannel("A"))
+                rgba.close()
+            else:
+                clean = image if image.mode == "RGB" else image.convert("RGB")
+            try:
+                clean.save(output, format="JPEG", quality=85, optimize=True)
+            finally:
+                if clean is not image:
+                    clean.close()
+            return output.getvalue()
     except CardImageError:
         raise
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413) from exc
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
         raise CardImageError("INVALID_IMAGE_DATA") from exc
+    finally:
+        if source is not None:
+            source.close()
+        if image is not None:
+            image.close()
+        if style != "sticker" and raw_pixels >= 1_000_000:
+            trim_memory()
 
 
 def _signed_url(card: UserFlashcard) -> str:
@@ -416,6 +466,7 @@ async def set_card_image(
     if not settings.S3_IMAGE_BUCKET:
         raise CardImageError("IMAGE_STORAGE_NOT_CONFIGURED", 503)
     content = await _prepare_image_bounded(data, crop, style=style)
+    del data
     return await _protected(_replace_image(card, content, style))
 
 
