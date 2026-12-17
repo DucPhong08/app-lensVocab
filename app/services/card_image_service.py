@@ -1,33 +1,27 @@
 from __future__ import annotations
 
 import asyncio
-import io
 import logging
-import math
 import re
 import time
 import uuid
-import warnings
 from collections import OrderedDict
 from collections.abc import Coroutine
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from typing import Any
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
-from PIL import Image, ImageOps, UnidentifiedImageError
 from pymongo.errors import PyMongoError
 
 from app.config import settings
-from app.memory import trim_botocore_session, trim_memory
+from app.memory import trim_botocore_session
 from app.models.flashcard import UserFlashcard
 from app.schemas.flashcard import CardImageResponse, CropBox, card_image_style
-from app.services.sticker_service import StickerError, sticker
+from app.services.image_codec import CardImageError, _style_limit, prepare_image
 
 logger = logging.getLogger(__name__)
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
-MAX_IMAGE_PIXELS = 20_000_000
 MAX_URL_CACHE_SIZE = 512
 CLEANUP_RETRY_DELAY = 0.1
 
@@ -35,33 +29,7 @@ _client = None
 _client_lock = Lock()
 _url_cache: OrderedDict[tuple[int, str, str, str], tuple[str, float]] = OrderedDict()
 _url_cache_lock = Lock()
-_sticker_gate = BoundedSemaphore(1)
-_photo_gate = BoundedSemaphore(2)
-_STYLE_LIMITS: dict[str, dict[str, Any]] = {
-    "photo": {
-        "gate": _photo_gate,
-        "semaphores": {},
-        "concurrency": 2,
-        "max_waiters": 4,
-        "timeout": 3.0,
-        "error_code": "IMAGE_PROCESSING_BUSY",
-    },
-    "sticker": {
-        "gate": _sticker_gate,
-        "semaphores": {},
-        "concurrency": 1,
-        "max_waiters": 2,
-        "timeout": 2.0,
-        "error_code": "STICKER_BUSY",
-    },
-}
 _image_operations: set[asyncio.Task] = set()
-
-
-class CardImageError(Exception):
-    def __init__(self, code: str, status: int = 400):
-        super().__init__(code)
-        self.status = status
 
 
 def _s3_client():
@@ -144,113 +112,6 @@ def owned_image_key(card: UserFlashcard) -> bool:
         return False
     prefix = f"user-images/{card.user_id.hex}/{card.id.hex}/"
     return bool(re.fullmatch(re.escape(prefix) + r"[0-9a-f]{32}\.(jpg|png)", card.image_key))
-
-
-def _style_limit(style: str) -> dict[str, Any]:
-    return _STYLE_LIMITS["sticker" if style == "sticker" else "photo"]
-
-
-def prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "photo") -> bytes:
-    limit = _style_limit(style)
-    if not limit["gate"].acquire(blocking=False):
-        raise CardImageError(limit["error_code"], 429)
-    try:
-        return _prepare_image(data, crop, style=style)
-    finally:
-        limit["gate"].release()
-
-
-def _prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "photo") -> bytes:
-    if not data:
-        raise CardImageError("FILE_EMPTY")
-    if len(data) > MAX_IMAGE_BYTES:
-        raise CardImageError("IMAGE_TOO_LARGE", 413)
-    raw_pixels = 0
-    source: Image.Image | None = None
-    image: Image.Image | None = None
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            source = Image.open(io.BytesIO(data), formats=("JPEG", "PNG"))
-            raw_format = source.format
-            raw_pixels = source.width * source.height
-            if raw_pixels > MAX_IMAGE_PIXELS:
-                raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413)
-            target_max = 768 if style == "sticker" else 1600
-            if raw_format == "JPEG":
-                if crop is None:
-                    cw, ch = float(source.width), float(source.height)
-                else:
-                    transposed = source.getexif().get(274) in {5, 6, 7, 8}
-                    cw = source.width * (crop.height if transposed else crop.width)
-                    ch = source.height * (crop.width if transposed else crop.height)
-                # Subsample JPEG DCT blocks during decode so 12-20 MP photos avoid full RGBX bitmaps.
-                if (scale := max(cw, ch) / target_max) >= 2.0:
-                    source.draft(
-                        "RGB",
-                        (max(1, int(source.width / scale)), max(1, int(source.height / scale))),
-                    )
-            source.load()
-            # Rekognition rotates JPEG EXIF coordinates but leaves PNG coordinates raw.
-            if raw_format == "JPEG":
-                ImageOps.exif_transpose(source, in_place=True)
-            if crop is not None:
-                w, h = source.size
-                left, top = math.floor(crop.left * w), math.floor(crop.top * h)
-                right = min(w, max(left + 1, math.ceil((crop.left + crop.width) * w)))
-                bottom = min(h, max(top + 1, math.ceil((crop.top + crop.height) * h)))
-                image = source.crop((left, top, right, bottom))
-                source.close()
-                source = None
-            else:
-                image = source
-                source = None
-            if raw_format == "PNG":
-                ImageOps.exif_transpose(image, in_place=True)
-            image.thumbnail((target_max, target_max), Image.Resampling.LANCZOS)
-            has_alpha = image.mode in ("RGBA", "LA") or "transparency" in image.info
-            image.info.clear()
-            setattr(image, "_exif", None)
-            output = io.BytesIO()
-            if style == "sticker":
-                if raw_pixels >= 1_000_000:
-                    trim_memory()
-                try:
-                    cutout = sticker(image)
-                except StickerError as exc:
-                    raise CardImageError(str(exc), 503 if "MODEL" in str(exc) else 422) from exc
-                try:
-                    cutout.save(output, format="PNG", compress_level=6)
-                finally:
-                    if cutout is not image:
-                        cutout.close()
-                return output.getvalue()
-            if has_alpha:
-                rgba = image.convert("RGBA")
-                clean = Image.new("RGB", rgba.size, "white")
-                clean.paste(rgba, mask=rgba.getchannel("A"))
-                rgba.close()
-            else:
-                clean = image if image.mode == "RGB" else image.convert("RGB")
-            try:
-                clean.save(output, format="JPEG", quality=85, optimize=True)
-            finally:
-                if clean is not image:
-                    clean.close()
-            return output.getvalue()
-    except CardImageError:
-        raise
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413) from exc
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
-        raise CardImageError("INVALID_IMAGE_DATA") from exc
-    finally:
-        if source is not None:
-            source.close()
-        if image is not None:
-            image.close()
-        if style != "sticker" and raw_pixels >= 1_000_000:
-            trim_memory()
 
 
 def _signed_url(card: UserFlashcard) -> str:
@@ -343,7 +204,6 @@ def _delete_object(card: UserFlashcard) -> None:
         if not settings.S3_IMAGE_ENDPOINT_URL:
             client.delete_object(Bucket=settings.S3_IMAGE_BUCKET, Key=card.image_key)
             return
-        # Collect every page before issuing deletes so paginated listing finishes cleanly.
         pages = client.get_paginator("list_object_versions").paginate(
             Bucket=settings.S3_IMAGE_BUCKET, Prefix=card.image_key
         )
@@ -362,7 +222,7 @@ def _delete_object(card: UserFlashcard) -> None:
         raise CardImageError("IMAGE_STORAGE_UNAVAILABLE", 503) from exc
 
 
-async def _cleanup(card: UserFlashcard) -> None:
+async def cleanup_card_image(card: UserFlashcard) -> None:
     if not owned_image_key(card):
         return
     _evict_cached_url(card.image_key)
@@ -374,9 +234,6 @@ async def _cleanup(card: UserFlashcard) -> None:
             if attempt < 2:
                 await asyncio.sleep(CLEANUP_RETRY_DELAY * (attempt + 1))
     logger.warning("card_image_cleanup_failed attempts=3 card_id=%s", card.id)
-
-
-cleanup_card_image = _cleanup
 
 
 async def _protected(operation: Coroutine[Any, Any, CardImageResponse]) -> CardImageResponse:
@@ -427,9 +284,9 @@ async def _replace_image(card: UserFlashcard, content: bytes, style: str) -> Car
         await _update_image_key(card, key)
     except Exception as exc:
         if not (isinstance(exc, CardImageError) and str(exc) == "IMAGE_UPDATE_UNCERTAIN"):
-            await _cleanup(updated)
+            await cleanup_card_image(updated)
         raise
-    await _cleanup(card)
+    await cleanup_card_image(card)
     urls = await card_image_urls([updated])
     return CardImageResponse(image_url=urls.get(updated.id), has_image=True, image_style=style)
 
@@ -476,7 +333,7 @@ async def set_card_image(
 
 async def _remove_image(card: UserFlashcard) -> CardImageResponse:
     await _update_image_key(card, None)
-    await _cleanup(card)
+    await cleanup_card_image(card)
     return CardImageResponse()
 
 

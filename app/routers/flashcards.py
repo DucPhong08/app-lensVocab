@@ -82,10 +82,9 @@ async def get_flashcard_page(
     q: str | None = Query(None, max_length=100),
     review_filter: Literal["all", "new", "reviewed"] = Query("all", alias="filter"),
 ) -> FlashcardPageResponse:
-    extra = (
-        {"q": q, "review_filter": review_filter} if q is not None or review_filter != "all" else {}
+    return await list_card_page(
+        current_user.id, limit=limit, offset=offset, q=q, review_filter=review_filter
     )
-    return await list_card_page(current_user.id, limit=limit, offset=offset, **extra)  # type: ignore[arg-type]
 
 
 @router.delete(

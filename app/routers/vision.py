@@ -89,13 +89,18 @@ def scan_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=502, detail="AWS_VISION_UNAVAILABLE")
 
 
+async def _prepare_scan_context(file: UploadFile) -> tuple[bytes, Redis, SystemSetting]:
+    image_bytes = await read_validated_image(file)
+    redis = get_redis()
+    sys_cfg = (await fetch_system_settings()).model_copy(deep=True)
+    return image_bytes, redis, sys_cfg
+
+
 async def _prepare_user_scan(
     file: UploadFile, current_user: User
 ) -> tuple[bytes, Redis, SystemSetting]:
     try:
-        image_bytes = await read_validated_image(file)
-        redis = get_redis()
-        sys_cfg = (await fetch_system_settings()).model_copy(deep=True)
+        image_bytes, redis, sys_cfg = await _prepare_scan_context(file)
         await check_and_consume_quota(current_user, redis, system_settings=sys_cfg)
     except _SCAN_ERRORS as exc:
         raise scan_http_error(exc) from exc
@@ -104,10 +109,8 @@ async def _prepare_user_scan(
 
 @router.post("/scan/guest", response_model=ScanResponse, summary="Trial photo scan for guests")
 async def scan_image_guest(request: Request, file: UploadFile = File(...)) -> ScanResponse:
-    image_bytes = await read_validated_image(file)
-    redis = get_redis()
     try:
-        sys_cfg = (await fetch_system_settings()).model_copy(deep=True)
+        image_bytes, redis, sys_cfg = await _prepare_scan_context(file)
         await consume_guest_quota(request, redis, system_settings=sys_cfg)
         return await execute_vision_scan(image_bytes, None, redis, system_settings=sys_cfg)
     except _SCAN_ERRORS as exc:

@@ -75,14 +75,17 @@ async def login(request: Request, body: LoginRequest) -> TokenResponse:
     "/auth/me", response_model=UserMeResponse, summary="Get current user profile and scan quota"
 )
 async def get_me(current_user: User = Depends(get_current_user)) -> UserMeResponse:
-    response = UserMeResponse.model_validate(current_user, from_attributes=True)
-    response.google_linked = bool(current_user.google_sub)
     preferences, quota_left = await read_preferences_and_quota(current_user)
-    response.daily_quota_left = quota_left
-    response.preferences = preferences.preferences
-    response.scan_settings = preferences.scan_settings
-    response.preference_limits = PreferenceLimits.model_validate(preferences.model_dump())
-    return response
+    response = UserMeResponse.model_validate(current_user, from_attributes=True)
+    return response.model_copy(
+        update={
+            "google_linked": bool(current_user.google_sub),
+            "daily_quota_left": quota_left,
+            "preferences": preferences.preferences,
+            "scan_settings": preferences.scan_settings,
+            "preference_limits": PreferenceLimits.model_validate(preferences.model_dump()),
+        }
+    )
 
 
 @router.post("/auth/google", response_model=TokenResponse, summary="Sign in with Google ID token")

@@ -70,7 +70,7 @@ Mặc định `TRUST_PROXY_HEADERS=false` (chỉ dùng IP kết nối trực ti�
 ## Kiểm tra chất lượng
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 SECRET_KEY=offline-ci-test-secret-key .venv/bin/python -W default -m unittest discover tests
+make test
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 ```

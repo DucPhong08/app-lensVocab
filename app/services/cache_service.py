@@ -137,11 +137,7 @@ async def finish_generation() -> None:
         await asyncio.gather(*list(_inflight.values()), return_exceptions=True)
 
 
-async def get_flashcard(
-    keyword: str,
-    redis: aioredis.Redis,
-    candidate_keywords: list[str] | None = None,
-) -> FlashcardPayload:
+async def get_flashcard(keyword: str, redis: aioredis.Redis) -> FlashcardPayload:
     normalized = keyword.lower().strip()
     return await _lookup(normalized, redis) or await _generate_once(normalized, redis)
 
@@ -149,7 +145,6 @@ async def get_flashcard(
 async def stream_flashcard(
     keyword: str,
     redis: aioredis.Redis,
-    candidate_keywords: list[str] | None = None,
 ) -> AsyncGenerator[dict[str, Any], None]:
     normalized = keyword.lower().strip()
     yield {

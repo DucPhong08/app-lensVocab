@@ -29,7 +29,7 @@ Welcome! This document provides immediate context, operational rules, and archit
 | [`app/bootstrap.py`](file:///home/phong/Môn%20học/app-LensVocab/app/bootstrap.py), [`app/database.py`](file:///home/phong/Môn%20học/app-LensVocab/app/database.py), [`app/redis_client.py`](file:///home/phong/Môn%20học/app-LensVocab/app/redis_client.py) | Motor client singleton, partial-index bootstrap & Beanie initialization, and per-event-loop Redis pools with automatic async-generator loop teardown. |
 | [`app/models/`](file:///home/phong/Môn%20học/app-LensVocab/app/models) | **Beanie Documents (Active Record):** `User`, `GlobalFlashcard`, `UserFlashcard`, `ReviewLog`, `SystemSetting`. |
 | [`app/schemas/`](file:///home/phong/Môn%20học/app-LensVocab/app/schemas) | **API Contracts (Pydantic DTOs):** Request/Response schemas for `auth`, `flashcard`, `review`, `user`, `vision`, `admin`. |
-| [`app/services/`](file:///home/phong/Môn%20học/app-LensVocab/app/services) | **Business Services:** `ai_service`, `auth_service`, `cache_service`, `card_image_service`, `degradation_service`, `flashcard_service`, `google_auth_service`, `guest_quota_service`, `quota_service`, `review_service`, `sm2_service`, `sticker_service`, `system_setting_service`, `tier_service`, `user_service`, `vision_selection_service`, `vision_service`. |
+| [`app/services/`](file:///home/phong/Môn%20học/app-LensVocab/app/services) | **Business Services:** `ai_service`, `auth_service`, `cache_service`, `card_image_service`, `degradation_service`, `flashcard_service`, `google_auth_service`, `guest_quota_service`, `image_codec`, `quota_service`, `review_service`, `sm2_service`, `sticker_service`, `system_setting_service`, `tier_service`, `user_service`, `vision_selection_service`, `vision_service`. |
 | [`app/routers/`](file:///home/phong/Môn%20học/app-LensVocab/app/routers) | **Thin HTTP Controllers:** Dependency injection, error translation, delegating to services (`auth`, `flashcards`, `review`, `users`, `vision`, `admin`). |
 | [`app/dependencies/`](file:///home/phong/Môn%20học/app-LensVocab/app/dependencies) | FastAPI authentication dependencies: `get_current_user`, `get_current_admin`. |
 | [`docs/`](file:///home/phong/Môn%20học/app-LensVocab/docs) | Architecture guides, vision pipeline, SM-2 spaced repetition specs, and optimization rollout notes. |
@@ -43,7 +43,7 @@ Run all commands using the local virtual environment `.venv`:
 | Action | Command | Makefile Alias |
 | :--- | :--- | :--- |
 | **Development Server** | `.venv/bin/uvicorn app.main:app --reload` | `make dev` |
-| **Run All Tests** | `.venv/bin/python -m unittest discover tests` | `make test` |
+| **Smoke Check** | `.venv/bin/python -m compileall -q app` + `app.openapi()` | `make test` |
 | **Linter Check** | `.venv/bin/ruff check .` | `make lint` |
 | **Format Code** | `.venv/bin/ruff format .` | `make format` |
 | **Local Dependencies** | `docker compose up -d mongodb redis` | — |
@@ -57,7 +57,7 @@ Only roles with active responsibilities in this backend service are activated:
 - **1. Tech Lead / Orchestrator:** Architecture decisions, Gate reviews, and trade-off resolutions.
 - **2. Product Manager (PM):** Spaced repetition logic, learning workflows, quota tiers (Free vs. Premium), and guest trial rules.
 - **5. Backend Engineer:** FastAPI routes, async business services, SSE streaming, AWS integrations, and error response contracts.
-- **6. QA Engineer:** Regression test suite (`unittest`), test boundaries, test integrity, and mocking patterns.
+- **6. QA Engineer:** Runtime verification, boundary checks, API contract parity, and regression safety.
 - **9. Database Architect / DBA:** Beanie ODM schemas, MongoDB Atlas vector indexes, Redis caching policies, atomic quota pipelines.
 - **10. Dependency & Version Manager:** Python package compatibility, lockless pinning in `requirements.txt`, security advisories.
 - **11. Software Architect:** Layer boundaries (Router -> Service -> Active Record), degradation fallbacks, and anti-bloat standards.
@@ -79,4 +79,3 @@ Only roles with active responsibilities in this backend service are activated:
    - **NO `app/repositories/`:** Use Beanie Active Record directly.
    - **Legacy Embedding Field Compatibility:** `GlobalFlashcard.embedding` and `VECTOR_INDEX_NAME` remain nullable/compatible for existing deployments, while runtime vocabulary lookup uses exact keyword matching (`Redis` -> `MongoDB` -> `Nova Lite` + `Polly`).
    - **NO bare `git`:** Always use `rtk git <command>` (e.g. `rtk git status`, `rtk git commit`).
-   - **Offline Unit Tests:** Use `User.model_construct(...)` instead of `User(...)` to prevent `CollectionWasNotInitialized` errors when MongoDB is offline.

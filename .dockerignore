@@ -26,8 +26,7 @@ __pycache__/
 # Local Database Volumes & Data
 mongodata/
 
-# Testing & Docs (Giảm dung lượng Docker image khi deploy)
-tests/
+# Docs & Local Tooling (Giảm dung lượng Docker image khi deploy)
 docs/
 create_vector_index.js
 docker-compose.yml

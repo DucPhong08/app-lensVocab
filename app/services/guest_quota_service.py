@@ -145,13 +145,6 @@ async def consume_guest_selection_quota(request: Request, redis: Redis) -> None:
         raise GuestScanLimitError("GUEST_SLOW_DOWN")
 
 
-def reset_auth_rate_limits() -> None:
-    global _redis_down_until
-    with _auth_fallback_lock:
-        _auth_fallback_windows.clear()
-        _redis_down_until = 0.0
-
-
 def _consume_fallback_window(key: str, limit: int, window_seconds: int) -> None:
     now = time.monotonic()
     cutoff = now - window_seconds

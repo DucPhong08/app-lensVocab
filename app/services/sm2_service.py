@@ -37,7 +37,3 @@ def compute_sm2(
     return SM2Result(
         next_interval, next_reps, next_efactor, base_day + timedelta(days=next_interval)
     )
-
-
-def slice_review_queue[T](cards: list[T], cap: int = 15) -> list[T]:
-    return cards[:cap]

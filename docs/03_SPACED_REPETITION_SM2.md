@@ -70,7 +70,7 @@ if current_user.account_tier == AccountTier.PREMIUM:
 else:
     effective_cap = min(user_goal, sys_settings.free_daily_review_cap)
 
-sliced_cards = slice_review_queue(due_cards, cap=effective_cap)
+sliced_cards = due_cards[:effective_cap]
 ```
 
 * Thẻ đến hạn được sắp xếp theo mức độ ưu tiên: **Từ quá hạn lâu nhất hoặc có ngày ôn cũ nhất sẽ được đưa lên đầu**.

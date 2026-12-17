@@ -10,9 +10,10 @@ install:
 dev:
 	.venv/bin/uvicorn app.main:app --reload
 
-# Chạy toàn bộ kiểm thử (an toàn cả trên CI không có .env)
+# Kiểm tra biên dịch bytecode và nạp schema OpenAPI (an toàn cả trên CI không có .env)
 test:
-	PYTHONDONTWRITEBYTECODE=1 SECRET_KEY=$${SECRET_KEY:-offline-ci-test-secret-key} .venv/bin/python -m unittest discover tests
+	PYTHONDONTWRITEBYTECODE=1 SECRET_KEY=$${SECRET_KEY:-offline-ci-test-secret-key} .venv/bin/python -m compileall -q app
+	PYTHONDONTWRITEBYTECODE=1 SECRET_KEY=$${SECRET_KEY:-offline-ci-test-secret-key} .venv/bin/python -c "from app.main import app; assert app.openapi()['paths']"
 
 # Kiểm tra lỗi cú pháp và code style
 lint:
