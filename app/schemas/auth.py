@@ -63,6 +63,10 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
 
 
+class GoogleTokenResponse(TokenResponse):
+    is_new_user: bool
+
+
 class UserMeResponse(BaseModel):
     id: uuid.UUID
     username: str | None = None

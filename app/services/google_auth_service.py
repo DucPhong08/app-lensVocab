@@ -139,9 +139,15 @@ async def _find_existing_google_user(identity: GoogleIdentity) -> User | None:
 
 
 async def authenticate_google(token: str) -> User:
+    user, _ = await authenticate_google_with_status(token)
+    return user
+
+
+async def authenticate_google_with_status(token: str) -> tuple[User, bool]:
+    """Return the verified account and whether this request created it."""
     identity = await verify_google_token(token)
     if (existing := await _find_existing_google_user(identity)) is not None:
-        return existing
+        return existing, False
     user = User(
         username=f"g_{uuid.uuid4().hex[:20]}",
         email=identity.email,
@@ -153,9 +159,9 @@ async def authenticate_google(token: str) -> User:
         await user.insert()
     except DuplicateKeyError as exc:
         if (existing := await _find_existing_google_user(identity)) is not None:
-            return existing
+            return existing, False
         raise GoogleAuthError("GOOGLE_ACCOUNT_CONFLICT", 409) from exc
-    return user
+    return user, True
 
 
 async def link_google(current_user: User, token: str) -> None:

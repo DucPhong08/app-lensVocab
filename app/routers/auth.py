@@ -7,6 +7,7 @@ from app.models.user import User
 from app.redis_client import get_redis
 from app.schemas.auth import (
     GoogleLoginRequest,
+    GoogleTokenResponse,
     LoginRequest,
     RegisterRequest,
     TokenResponse,
@@ -22,7 +23,11 @@ from app.services.auth_service import (
     create_access_token,
     register_user,
 )
-from app.services.google_auth_service import GoogleAuthError, authenticate_google, link_google
+from app.services.google_auth_service import (
+    GoogleAuthError,
+    authenticate_google_with_status,
+    link_google,
+)
 from app.services.guest_quota_service import AuthRateLimitError, consume_auth_quota
 from app.services.user_service import read_preferences_and_quota
 
@@ -88,16 +93,26 @@ async def get_me(current_user: User = Depends(get_current_user)) -> UserMeRespon
     )
 
 
-@router.post("/auth/google", response_model=TokenResponse, summary="Sign in with Google ID token")
-async def google_login(request: Request, body: GoogleLoginRequest) -> TokenResponse:
+@router.post(
+    "/auth/google",
+    response_model=GoogleTokenResponse,
+    summary="Register or sign in with Google ID token",
+    description=(
+        "Verify the Google ID token before issuing an app session. "
+        "A new Google identity creates an account (is_new_user=true); "
+        "an already linked identity signs in (is_new_user=false). "
+        "An email belonging to another account requires authenticated linking (409)."
+    ),
+)
+async def google_login(request: Request, body: GoogleLoginRequest) -> GoogleTokenResponse:
     await _enforce_auth_limit(request, "google")
     try:
-        user = await authenticate_google(body.id_token)
+        user, is_new_user = await authenticate_google_with_status(body.id_token)
     except GoogleAuthError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     except UserInactiveError as exc:
         raise HTTPException(status_code=403, detail="USER_INACTIVE") from exc
-    return TokenResponse(access_token=create_access_token(user.id))
+    return GoogleTokenResponse(access_token=create_access_token(user.id), is_new_user=is_new_user)
 
 
 @router.post("/auth/google/link", summary="Link Google identity to current account")
