@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 
-from app.config import settings
 from app.models.flashcard import UserFlashcard
 from app.models.review import ReviewLog
 from app.models.setting import SystemSetting
@@ -15,6 +14,7 @@ from app.services.plus_trial_service import trial_eligible
 from app.services.quota_service import effective_daily_quota
 from app.services.system_setting_service import fetch_system_settings
 from app.services.tier_service import (
+    effective_preferences,
     resolve_tier_policy,
     review_goal,
     scan_settings,
@@ -25,12 +25,11 @@ from app.services.tier_service import (
 def _build_preferences_response(
     current_user: User, system_settings: SystemSetting
 ) -> UserPreferencesResponse:
-    policy = resolve_tier_policy(current_user.account_tier)
+    tier = current_user.account_tier
+    policy = resolve_tier_policy(tier)
     return UserPreferencesResponse(
-        preferences=current_user.preferences.model_copy(
-            update={"preferred_voice_id": settings.POLLY_VOICE_ID}
-        ),
-        account_tier=current_user.account_tier,
+        preferences=effective_preferences(tier, current_user.preferences),
+        account_tier=tier,
         **policy,
         effective_daily_review_goal=review_goal(current_user, system_settings),
         scan_settings=scan_settings(current_user, system_settings),
@@ -72,10 +71,9 @@ async def update_preferences(
 ) -> UserPreferencesResponse:
     changes = body.model_dump(exclude_unset=True)
     if changes:
-        proposed = current_user.preferences.model_copy(
-            update={"preferred_voice_id": settings.POLLY_VOICE_ID, **changes}
-        )
-        validate_user_preferences(current_user.account_tier, proposed)
+        tier = current_user.account_tier
+        current = effective_preferences(tier, current_user.preferences)
+        validate_user_preferences(tier, current.model_copy(update=changes))
         await current_user.set({f"preferences.{key}": value for key, value in changes.items()})
     return await read_preferences(current_user)
 

@@ -43,9 +43,11 @@ Route `/flashcards` giữ dạng mảng cho client cũ nhưng mặc định ch�
 
 App tải trang đầu rồi có nút Xem thêm; tổng số từ lấy từ server. Tìm kiếm/bộ lọc tiếp tục tải các trang còn lại theo yêu cầu để tìm đầy đủ kho từ, thay vì khẳng định không có kết quả chỉ từ trang đầu. Ôn tập vẫn dùng hàng đợi riêng, không phụ thuộc trang kho từ đã tải. Khi bấm loa, app tải audio của đúng thẻ; nếu kết quả scan đã có audio thì phát trực tiếp. Đổi tài khoản hủy hiệu lực kết quả đang tải.
 
-## Một giọng chuẩn và tốc độ thực tế
+## Giọng đọc và tốc độ thực tế
 
-Cả hai gói dùng một giọng theo `POLLY_VOICE_ID` (Joanna mặc định), engine theo `POLLY_ENGINE` (standard mặc định). API công bố đúng một giọng và khả năng engine thực tế. Giọng legacy của user được chuẩn hóa khi đọc preferences; cập nhật mục tiêu/tốc độ không bị chặn bởi cấu hình giọng cũ. Không sửa hàng loạt DB hoặc sinh lại audio cũ.
+FREE dùng giọng mặc định `POLLY_VOICE_ID` (Joanna). PREMIUM chọn thêm được Matthew, Amy, Brian, Olivia; danh sách nằm ở `tier_service.py` và trả về trong `allowed_voices`, giọng đầu tiên là mặc định. Giọng đã lưu mà gói không còn hỗ trợ thì khi đọc preferences được trả về mặc định, không sửa DB.
+
+`GET /flashcards/{id}/audio` nhận thêm `voice`. Giọng mặc định dùng audio lưu chung trên thẻ. Giọng khác được Polly tạo khi cần, không lưu ở server mà app giữ trong cache của máy; gọi giọng ngoài gói trả 403. Engine theo `POLLY_ENGINE` (standard mặc định), riêng Olivia chỉ có engine neural.
 
 Tốc độ 0.75 / 1 / 1.25 được lưu trong preferences và áp dụng qua native audio player, không yêu cầu Polly sinh lại. App cung cấp nút chọn tốc độ và báo lỗi khi cập nhật thất bại. Các tệp tạm có tên riêng cho từng player/request để không ghi đè nhau.
 

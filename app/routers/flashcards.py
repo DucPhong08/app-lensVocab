@@ -38,6 +38,7 @@ from app.services.flashcard_service import (
     list_card_page,
     list_cards,
 )
+from app.services.tier_service import TierPolicyViolation, validate_voice
 
 router = APIRouter()
 
@@ -112,10 +113,15 @@ async def delete_user_flashcard(
 async def get_flashcard_audio(
     user_flashcard_id: uuid.UUID,
     part: AudioPart = Query("word"),
+    voice: str | None = Query(None, max_length=32),
     current_user: User = Depends(get_current_user),
 ) -> FlashcardAudioResponse:
     try:
-        return await get_card_audio(current_user.id, user_flashcard_id, part)
+        if voice:
+            validate_voice(current_user.account_tier, voice)
+        return await get_card_audio(current_user.id, user_flashcard_id, part, voice)
+    except TierPolicyViolation as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except CardAudioNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except CardAudioUnavailableError as exc:

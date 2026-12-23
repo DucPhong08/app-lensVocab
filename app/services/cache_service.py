@@ -72,9 +72,9 @@ async def _find_exact_mongodb(keyword: str) -> FlashcardContent | None:
     return await GlobalFlashcard.find_one({"keyword": keyword}).project(FlashcardContent)
 
 
-async def _safe_synthesize(text: str) -> str | None:
+async def safe_synthesize(text: str, voice_id: str | None = None) -> str | None:
     try:
-        return await synthesize_speech(text)
+        return await synthesize_speech(text, voice_id)
     except Exception as exc:
         logger.error("polly_tts_failed: %s", exc)
         return None
@@ -82,7 +82,7 @@ async def _safe_synthesize(text: str) -> str | None:
 
 async def fill_card_audio(query: dict[str, Any], field: str, text: str) -> str | None:
     """Synthesize missing audio and store it on the shared card without replacing existing audio."""
-    audio = await _safe_synthesize(text)
+    audio = await safe_synthesize(text)
     if audio is not None:
         await GlobalFlashcard.find_one({**query, field: None}).update({"$set": {field: audio}})
     return audio
@@ -118,7 +118,7 @@ async def _generate(keyword: str, redis: aioredis.Redis) -> FlashcardPayload:
         return cached
     logger.info("cache_miss=all generating vocabulary and speech")
     generated, audio_b64 = await asyncio.gather(
-        generate_flashcard_content(keyword), _safe_synthesize(keyword)
+        generate_flashcard_content(keyword), safe_synthesize(keyword)
     )
     payload = FlashcardPayload(
         keyword,

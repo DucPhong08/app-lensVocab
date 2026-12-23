@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pymongo.errors import DuplicateKeyError
 
+from app.config import settings
 from app.models.flashcard import FlashcardStatus, GlobalFlashcard, UserFlashcard
 from app.models.review import ReviewLog
 from app.schemas.flashcard import (
@@ -26,7 +27,12 @@ from app.schemas.flashcard import (
     WordAudioSource,
     card_fields,
 )
-from app.services.cache_service import _get_from_redis, fill_card_audio, save_global_flashcard
+from app.services.cache_service import (
+    _get_from_redis,
+    fill_card_audio,
+    safe_synthesize,
+    save_global_flashcard,
+)
 from app.services.card_image_service import card_image_urls, cleanup_card_image
 
 if TYPE_CHECKING:
@@ -115,8 +121,12 @@ async def delete_card(user_id: uuid.UUID, card_id: uuid.UUID) -> DeleteFlashcard
 
 
 async def get_card_audio(
-    user_id: uuid.UUID, card_id: uuid.UUID, part: AudioPart = "word"
+    user_id: uuid.UUID,
+    card_id: uuid.UUID,
+    part: AudioPart = "word",
+    voice_id: str | None = None,
 ) -> FlashcardAudioResponse:
+    """Return stored default-voice audio; other voices are generated and cached by the app."""
     owned = await UserFlashcard.find_one({"_id": card_id, "user_id": user_id})
     if owned is None:
         raise CardAudioNotFoundError("FLASHCARD_NOT_FOUND")
@@ -125,7 +135,10 @@ async def get_card_audio(
     card = await GlobalFlashcard.find_one(query).project(source)
     if card is None or not (text := card.text.strip()):
         raise CardAudioNotFoundError("AUDIO_NOT_AVAILABLE")
-    audio = card.audio or await fill_card_audio(query, audio_field, text)
+    if voice_id and voice_id != settings.POLLY_VOICE_ID:
+        audio = await safe_synthesize(text, voice_id)
+    else:
+        audio = card.audio or await fill_card_audio(query, audio_field, text)
     if audio is None:
         raise CardAudioUnavailableError("AUDIO_GENERATION_FAILED")
     return FlashcardAudioResponse(part=part, audio_base64=audio)

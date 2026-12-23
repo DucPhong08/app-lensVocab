@@ -20,7 +20,7 @@ SSE trả trạng thái, kết quả nhận diện, nội dung và audio theo c�
 
 ## Audio và danh sách
 
-Một voice/engine chuẩn cho mọi user. Audio được lưu một bản theo từ vựng chung; không có cache theo giọng cá nhân. API trang kho từ và hàng đợi ôn không đọc/trả blob audio hoặc embedding. Endpoint audio riêng kiểm tra quyền sở hữu thẻ; tốc độ đọc áp dụng trên native player.
+Audio giọng mặc định được lưu một bản theo từ vựng chung; giọng khác được tạo khi cần và chỉ giữ trong cache của app. API trang kho từ và hàng đợi ôn không đọc/trả blob audio hoặc embedding. Endpoint audio riêng kiểm tra quyền sở hữu thẻ; tốc độ đọc áp dụng trên native player.
 
 ## Lỗi và nguồn dữ liệu
 

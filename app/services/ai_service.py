@@ -367,14 +367,21 @@ async def generate_flashcard_content(keyword: str) -> GeneratedFlashcard:
     return await _run_aws(_sync_generate_content, keyword)
 
 
+# Polly offers these voices only with the neural engine.
+_NEURAL_ONLY_VOICES = {"Olivia"}
+
+
 def _sync_synthesize_speech(
     text: str, voice_id: str | None = None, engine: str | None = None
 ) -> str:
     client = _get_polly_client()
+    voice_id = voice_id or settings.POLLY_VOICE_ID
+    if voice_id in _NEURAL_ONLY_VOICES:
+        engine = "neural"
     params = {
         "Text": text,
         "OutputFormat": settings.POLLY_OUTPUT_FORMAT,
-        "VoiceId": voice_id or settings.POLLY_VOICE_ID,
+        "VoiceId": voice_id,
     }
     try:
         response = client.synthesize_speech(**params, Engine=engine or settings.POLLY_ENGINE)

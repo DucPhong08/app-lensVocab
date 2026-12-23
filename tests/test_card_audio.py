@@ -9,9 +9,16 @@ from unittest.mock import AsyncMock, Mock, patch
 
 os.environ.setdefault("SECRET_KEY", "local-card-audio-test-secret-not-for-production")
 
+from app.config import settings  # noqa: E402
+from app.models.user import AccountTier, UserPreferences  # noqa: E402
 from app.schemas.flashcard import CardAudioSource, FlashcardContent  # noqa: E402
 from app.services import cache_service, flashcard_service  # noqa: E402
 from app.services.cache_service import FlashcardPayload  # noqa: E402
+from app.services.tier_service import (  # noqa: E402
+    TierPolicyViolation,
+    effective_preferences,
+    validate_voice,
+)
 
 
 def source(text="cat", audio=None) -> CardAudioSource:
@@ -50,7 +57,7 @@ class CardAudioTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_word_audio_is_generated_and_stored(self):
         self.project.return_value = source()
         self.assertEqual((await self.fetch()).audio_base64, "new-audio")
-        self.speech.assert_awaited_once_with("cat")
+        self.speech.assert_awaited_once_with("cat", None)
         self.find_one.assert_called_with({"_id": self.global_id, "audio_base64": None})
         self.update.assert_awaited_once_with({"$set": {"audio_base64": "new-audio"}})
 
@@ -60,9 +67,27 @@ class CardAudioTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((response.part, response.audio_base64), ("example_2", "new-audio"))
         projection = self.project.call_args.args[0].Settings.projection
         self.assertEqual(projection, {"text": "$example_2", "audio": "$example_2_audio_base64"})
-        self.speech.assert_awaited_once_with("Cats see well.")
+        self.speech.assert_awaited_once_with("Cats see well.", None)
         self.find_one.assert_called_with({"_id": self.global_id, "example_2_audio_base64": None})
         self.update.assert_awaited_once_with({"$set": {"example_2_audio_base64": "new-audio"}})
+
+    async def test_other_voice_is_generated_without_touching_stored_audio(self):
+        self.project.return_value = source(audio="stored")
+        self.assertEqual((await self.fetch("word", "Matthew")).audio_base64, "new-audio")
+        self.speech.assert_awaited_once_with("cat", "Matthew")
+        self.update.assert_not_awaited()
+
+    def test_voices_follow_the_plan(self):
+        chosen = UserPreferences(preferred_voice_id="Matthew")
+        for tier, voice in (
+            (AccountTier.PREMIUM, "Matthew"),
+            (AccountTier.FREE, settings.POLLY_VOICE_ID),
+        ):
+            self.assertEqual(effective_preferences(tier, chosen).preferred_voice_id, voice)
+        validate_voice(AccountTier.PREMIUM, "Olivia")
+        for tier, voice in ((AccountTier.FREE, "Matthew"), (AccountTier.PREMIUM, "Unknown")):
+            with self.assertRaises(TierPolicyViolation):
+                validate_voice(tier, voice)
 
     async def test_polly_failure_is_reported_and_not_stored(self):
         self.project.return_value = source()

@@ -7,6 +7,10 @@ from app.models.setting import SystemSetting
 from app.models.user import AccountTier, User, UserPreferences
 from app.schemas.vision import ScanSettings
 
+# The first voice is the default one, whose audio is stored on the shared cards.
+_PREMIUM_VOICES = list(
+    dict.fromkeys([settings.POLLY_VOICE_ID, "Joanna", "Matthew", "Amy", "Brian", "Olivia"])
+)
 _BASE_POLICY: dict[str, Any] = {
     "allowed_voices": [settings.POLLY_VOICE_ID],
     "allowed_speeds": [0.75, 1.0, 1.25],
@@ -14,7 +18,11 @@ _BASE_POLICY: dict[str, Any] = {
 }
 TIER_POLICIES: dict[AccountTier, dict[str, Any]] = {
     AccountTier.FREE: {**_BASE_POLICY, "max_daily_review_goal": 20},
-    AccountTier.PREMIUM: {**_BASE_POLICY, "max_daily_review_goal": 100},
+    AccountTier.PREMIUM: {
+        **_BASE_POLICY,
+        "allowed_voices": _PREMIUM_VOICES,
+        "max_daily_review_goal": 100,
+    },
 }
 
 
@@ -26,10 +34,25 @@ def resolve_tier_policy(tier: AccountTier) -> dict[str, Any]:
     return TIER_POLICIES.get(tier, TIER_POLICIES[AccountTier.FREE])
 
 
+def validate_voice(tier: AccountTier, voice_id: str) -> None:
+    voices = resolve_tier_policy(tier)["allowed_voices"]
+    if voice_id not in voices:
+        raise TierPolicyViolation(
+            f"Giọng đọc {voice_id} không thuộc gói {tier.value}. "
+            f"Các giọng được phép: {', '.join(voices)}."
+        )
+
+
+def effective_preferences(tier: AccountTier, preferences: UserPreferences) -> UserPreferences:
+    """Fall back to the default voice when the plan does not include the chosen one."""
+    if preferences.preferred_voice_id in resolve_tier_policy(tier)["allowed_voices"]:
+        return preferences
+    return preferences.model_copy(update={"preferred_voice_id": settings.POLLY_VOICE_ID})
+
+
 def validate_user_preferences(tier: AccountTier, preferences: UserPreferences) -> None:
     policy = resolve_tier_policy(tier)
-    if preferences.preferred_voice_id not in policy["allowed_voices"]:
-        raise TierPolicyViolation(f"MVP chỉ hỗ trợ giọng đọc chuẩn {settings.POLLY_VOICE_ID}.")
+    validate_voice(tier, preferences.preferred_voice_id)
     if preferences.voice_speed not in policy["allowed_speeds"]:
         speeds = ", ".join(f"{s}x" for s in policy["allowed_speeds"])
         raise TierPolicyViolation(
