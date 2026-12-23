@@ -52,6 +52,12 @@ class FlashcardText(BaseModel):
     related_words: list[str] = []
 
 
+class FlashcardContent(FlashcardText):
+    """Card text with word audio, leaving the heavier example audio in the database."""
+
+    audio_base64: str | None = None
+
+
 def card_image_style(image_key: str | None) -> Literal["photo", "sticker"]:
     return "sticker" if (image_key or "").endswith(".png") else "photo"
 
@@ -83,15 +89,26 @@ class FlashcardPageResponse(BaseModel):
     next_offset: int | None
 
 
-class FlashcardAudioSource(BaseModel):
-    """Mongo projection with the texts that can be read aloud and their stored audio."""
+class CardAudioSource(BaseModel):
+    """Text to read aloud and its stored audio, loaded for one audio part only."""
 
-    keyword: str
-    example_1: str
-    example_2: str
-    audio_base64: str | None = None
-    example_1_audio_base64: str | None = None
-    example_2_audio_base64: str | None = None
+    text: str = ""
+    audio: str | None = None
+
+
+class WordAudioSource(CardAudioSource):
+    class Settings:
+        projection = {"text": "$keyword", "audio": "$audio_base64"}
+
+
+class Example1AudioSource(CardAudioSource):
+    class Settings:
+        projection = {"text": "$example_1", "audio": "$example_1_audio_base64"}
+
+
+class Example2AudioSource(CardAudioSource):
+    class Settings:
+        projection = {"text": "$example_2", "audio": "$example_2_audio_base64"}
 
 
 class FlashcardAudioResponse(BaseModel):

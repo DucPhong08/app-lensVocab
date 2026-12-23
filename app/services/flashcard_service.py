@@ -12,14 +12,18 @@ from app.models.flashcard import FlashcardStatus, GlobalFlashcard, UserFlashcard
 from app.models.review import ReviewLog
 from app.schemas.flashcard import (
     AudioPart,
+    CardAudioSource,
     ConfirmFlashcardRequest,
     DeleteFlashcardResponse,
+    Example1AudioSource,
+    Example2AudioSource,
     FlashcardAudioResponse,
-    FlashcardAudioSource,
+    FlashcardContent,
     FlashcardIdOnly,
     FlashcardItemResponse,
     FlashcardPageResponse,
     FlashcardText,
+    WordAudioSource,
     card_fields,
 )
 from app.services.cache_service import _get_from_redis, fill_card_audio, save_global_flashcard
@@ -41,11 +45,11 @@ class CardAudioUnavailableError(Exception):
     pass
 
 
-# Maps each audio part to its (text field, stored audio field) on GlobalFlashcard.
-_AUDIO_FIELDS: dict[AudioPart, tuple[str, str]] = {
-    "word": ("keyword", "audio_base64"),
-    "example_1": ("example_1", "example_1_audio_base64"),
-    "example_2": ("example_2", "example_2_audio_base64"),
+# Maps each audio part to its stored audio field and the projection that loads only that part.
+_AUDIO_SOURCES: dict[AudioPart, tuple[str, type[CardAudioSource]]] = {
+    "word": ("audio_base64", WordAudioSource),
+    "example_1": ("example_1_audio_base64", Example1AudioSource),
+    "example_2": ("example_2_audio_base64", Example2AudioSource),
 }
 
 
@@ -56,7 +60,9 @@ class FlashcardDeleteNotFoundError(Exception):
 async def confirm_card(
     user_id: uuid.UUID, data: ConfirmFlashcardRequest, redis: Redis
 ) -> FlashcardItemResponse:
-    global_card = await GlobalFlashcard.find_one({"keyword": data.keyword})
+    global_card = await GlobalFlashcard.find_one({"keyword": data.keyword}).project(
+        FlashcardContent
+    )
     if global_card is None:
         payload = await _get_from_redis(redis, data.keyword)
         if payload is None or payload.keyword != data.keyword:
@@ -114,12 +120,12 @@ async def get_card_audio(
     owned = await UserFlashcard.find_one({"_id": card_id, "user_id": user_id})
     if owned is None:
         raise CardAudioNotFoundError("FLASHCARD_NOT_FOUND")
-    text_field, audio_field = _AUDIO_FIELDS[part]
+    audio_field, source = _AUDIO_SOURCES[part]
     query = {"_id": owned.global_flashcard_id}
-    card = await GlobalFlashcard.find_one(query).project(FlashcardAudioSource)
-    if card is None or not (text := getattr(card, text_field).strip()):
+    card = await GlobalFlashcard.find_one(query).project(source)
+    if card is None or not (text := card.text.strip()):
         raise CardAudioNotFoundError("AUDIO_NOT_AVAILABLE")
-    audio = getattr(card, audio_field) or await fill_card_audio(query, audio_field, text)
+    audio = card.audio or await fill_card_audio(query, audio_field, text)
     if audio is None:
         raise CardAudioUnavailableError("AUDIO_GENERATION_FAILED")
     return FlashcardAudioResponse(part=part, audio_base64=audio)

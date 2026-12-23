@@ -12,6 +12,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.config import settings
 from app.models.flashcard import GlobalFlashcard
+from app.schemas.flashcard import FlashcardContent
 from app.services.ai_service import generate_flashcard_content, synthesize_speech
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ class FlashcardPayload:
 
 
 def _payload_from_document(
-    doc: GlobalFlashcard, *, source: str, is_draft: bool
+    doc: GlobalFlashcard | FlashcardContent, *, source: str, is_draft: bool
 ) -> FlashcardPayload:
     return FlashcardPayload(
         doc.keyword,
@@ -67,8 +68,8 @@ async def _save_to_redis(redis: aioredis.Redis, payload: FlashcardPayload) -> No
     )
 
 
-async def _find_exact_mongodb(keyword: str) -> GlobalFlashcard | None:
-    return await GlobalFlashcard.find_one({"keyword": keyword})
+async def _find_exact_mongodb(keyword: str) -> FlashcardContent | None:
+    return await GlobalFlashcard.find_one({"keyword": keyword}).project(FlashcardContent)
 
 
 async def _safe_synthesize(text: str) -> str | None:
@@ -87,27 +88,28 @@ async def fill_card_audio(query: dict[str, Any], field: str, text: str) -> str |
     return audio
 
 
-async def _with_word_audio(payload: FlashcardPayload, redis: aioredis.Redis) -> FlashcardPayload:
-    """Backfill word audio for imported cards; unsaved drafts only refresh the Redis copy."""
+async def _with_word_audio(payload: FlashcardPayload) -> FlashcardPayload:
+    """Backfill word audio for imported cards; unsaved drafts have no stored card to update."""
     if payload.audio_base64:
         return payload
     audio = await fill_card_audio({"keyword": payload.keyword}, "audio_base64", payload.keyword)
-    if audio is None:
-        return payload
-    payload = replace(payload, audio_base64=audio)
-    await _save_to_redis(redis, payload)
-    return payload
+    return payload if audio is None else replace(payload, audio_base64=audio)
 
 
 async def _lookup(normalized: str, redis: aioredis.Redis) -> FlashcardPayload | None:
     if (cached := await _get_from_redis(redis, normalized)) is not None:
         logger.info("cache_hit=redis keyword=%s", normalized)
-        return await _with_word_audio(cached, redis)
+        payload = await _with_word_audio(cached)
+        if payload is not cached:
+            await _save_to_redis(redis, payload)
+        return payload
     if (exact := await _find_exact_mongodb(normalized)) is not None:
         logger.info("cache_hit=mongodb_exact keyword=%s", normalized)
-        payload = _payload_from_document(exact, source="mongodb", is_draft=False)
+        payload = await _with_word_audio(
+            _payload_from_document(exact, source="mongodb", is_draft=False)
+        )
         await _save_to_redis(redis, payload)
-        return await _with_word_audio(payload, redis)
+        return payload
     return None
 
 
