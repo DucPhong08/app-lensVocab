@@ -5,7 +5,7 @@ Xem [hợp đồng MVP](06_MVP_SCAN_AND_DELIVERY.md) và [các bảo đảm dữ
 ## Thành phần
 
 - **FastAPI:** router mỏng, schema Pydantic, service xử lý nghiệp vụ, Beanie Active Record. Không có tầng repository bọc rỗng.
-- **MongoDB:** users, global_flashcards, user_flashcards, review_logs, system_settings. Quota user được reset/trừ trong một atomic update. Chấm điểm thẻ và ghi log dùng transaction; cần replica set/Atlas.
+- **MongoDB:** users, global_flashcards, user_flashcards, review_logs, word_sets, system_settings. Quota user được reset/trừ trong một atomic update. Chấm điểm thẻ và ghi log dùng transaction; cần replica set/Atlas.
 - **Redis:** cache exact keyword, thẻ nháp, quota/cooldown khách qua Lua. Không là nguồn dữ liệu bền vững của quota user.
 - **AWS:** Rekognition chọn nhãn; Nova Lite tạo nội dung và fallback từ bối cảnh; Polly tạo audio, PREMIUM chọn được nhiều giọng. Các lời gọi boto3 chạy trong worker thread, client dùng lại trong process và đóng lúc shutdown.
 - **Mobile:** React Native dùng REST; tải kho từ theo trang và audio khi bấm nghe. SSE là khả năng backend chưa được mobile sử dụng.

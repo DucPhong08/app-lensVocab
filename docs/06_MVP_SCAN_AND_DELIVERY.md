@@ -43,6 +43,16 @@ Route `/flashcards` giữ dạng mảng cho client cũ nhưng mặc định ch�
 
 App tải trang đầu rồi có nút Xem thêm; tổng số từ lấy từ server. Tìm kiếm/bộ lọc tiếp tục tải các trang còn lại theo yêu cầu để tìm đầy đủ kho từ, thay vì khẳng định không có kết quả chỉ từ trang đầu. Ôn tập vẫn dùng hàng đợi riêng, không phụ thuộc trang kho từ đã tải. Khi bấm loa, app tải audio của đúng thẻ; nếu kết quả scan đã có audio thì phát trực tiếp. Đổi tài khoản hủy hiệu lực kết quả đang tải.
 
+## Bộ từ do người dùng tạo
+
+`WordSet` giữ tên bộ và danh sách id thẻ đã lưu. Một thẻ nằm được trong nhiều bộ; xóa bộ không xóa thẻ và lịch ôn. Giới hạn 50 bộ mỗi user, 100 thẻ mỗi bộ, tên tối đa 40 ký tự.
+
+- `GET /word-sets` trả danh sách `{ "id", "name", "card_ids" }`, `POST /word-sets` tạo bộ (`name`, `card_ids` tùy chọn).
+- `PATCH /word-sets/{id}` đổi `name` hoặc thay toàn bộ `card_ids`, `DELETE /word-sets/{id}` xóa bộ.
+- `GET /flashcards/page?word_set_id=...&limit=100` trả các thẻ của một bộ.
+
+Id thẻ không thuộc user bị bỏ qua. Bộ không tồn tại hoặc của người khác trả 404 `WORD_SET_NOT_FOUND`, quá số bộ trả 409 `WORD_SET_LIMIT_REACHED`. Xóa thẻ thì thẻ được gỡ khỏi mọi bộ, xóa tài khoản thì xóa các bộ.
+
 ## Giọng đọc và tốc độ thực tế
 
 FREE dùng giọng mặc định `POLLY_VOICE_ID` (Joanna). PREMIUM chọn thêm được Matthew, Amy, Brian, Olivia; danh sách nằm ở `tier_service.py` và trả về trong `allowed_voices`, giọng đầu tiên là mặc định. Giọng đã lưu mà gói không còn hỗ trợ thì khi đọc preferences được trả về mặc định, không sửa DB.

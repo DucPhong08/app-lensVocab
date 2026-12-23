@@ -13,7 +13,7 @@ Thư mục `docs/` chứa toàn bộ tài liệu kỹ thuật, kiến trúc, và
 * Mô hình tổng quan hệ thống (FastAPI, MongoDB Atlas, Redis, Pure AWS AI).
 * Mô hình **3 Tầng Cấu Hình (3-Tier Configuration)**: `.env` vs `SystemSetting` vs `UserPreferences`.
 * Thiết kế phân tầng gói cước: **Free Tier** vs **Premium Tier**.
-* Chi tiết các Beanie Document Models: `User`, `GlobalFlashcard`, `UserFlashcard`, `ReviewLog`, `SystemSetting`.
+* Chi tiết các Beanie Document Models: `User`, `GlobalFlashcard`, `UserFlashcard`, `ReviewLog`, `WordSet`, `SystemSetting`.
 
 ### 2. [02. Chi Tiết Luồng AI Vision & Multi-Tier Cache](02_VISION_AND_CACHE_PIPELINE.md)
 * Luồng xử lý chi tiết của endpoint `POST /vision/scan`.

@@ -39,6 +39,7 @@ from app.services.flashcard_service import (
     list_cards,
 )
 from app.services.tier_service import TierPolicyViolation, validate_voice
+from app.services.word_set_service import WordSetNotFoundError
 
 router = APIRouter()
 
@@ -76,7 +77,7 @@ async def list_user_flashcards(
 @router.get(
     "/flashcards/page",
     response_model=FlashcardPageResponse,
-    summary="List paginated flashcards with optional search and review filter",
+    summary="List paginated flashcards with optional search, review and word set filters",
 )
 async def get_flashcard_page(
     current_user: User = Depends(get_current_user),
@@ -84,10 +85,19 @@ async def get_flashcard_page(
     offset: int = Query(0, ge=0),
     q: str | None = Query(None, max_length=100),
     review_filter: Literal["all", "new", "reviewed"] = Query("all", alias="filter"),
+    word_set_id: uuid.UUID | None = Query(None),
 ) -> FlashcardPageResponse:
-    return await list_card_page(
-        current_user.id, limit=limit, offset=offset, q=q, review_filter=review_filter
-    )
+    try:
+        return await list_card_page(
+            current_user.id,
+            limit=limit,
+            offset=offset,
+            q=q,
+            review_filter=review_filter,
+            word_set_id=word_set_id,
+        )
+    except WordSetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="WORD_SET_NOT_FOUND") from exc
 
 
 @router.delete(

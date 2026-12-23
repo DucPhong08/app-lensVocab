@@ -34,6 +34,7 @@ from app.services.cache_service import (
     save_global_flashcard,
 )
 from app.services.card_image_service import card_image_urls, cleanup_card_image
+from app.services.word_set_service import find_word_set, remove_card_from_sets
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -115,6 +116,7 @@ async def delete_card(user_id: uuid.UUID, card_id: uuid.UUID) -> DeleteFlashcard
     if owned is None:
         raise FlashcardDeleteNotFoundError("FLASHCARD_NOT_FOUND")
     await ReviewLog.find({"user_id": user_id, "user_flashcard_id": card_id}).delete()
+    await remove_card_from_sets(user_id, card_id)
     await owned.delete()
     await cleanup_card_image(owned)
     return DeleteFlashcardResponse(deleted=True, user_flashcard_id=card_id)
@@ -169,12 +171,15 @@ async def list_card_page(
     offset: int = 0,
     q: str | None = None,
     review_filter: Literal["all", "new", "reviewed"] = "all",
+    word_set_id: uuid.UUID | None = None,
 ) -> FlashcardPageResponse:
     if not 1 <= limit <= 100 or offset < 0:
         raise ValueError("Invalid pagination bounds")
     query: dict[str, object] = {"user_id": user_id}
     if review_filter != "all":
         query["repetitions"] = 0 if review_filter == "new" else {"$gt": 0}
+    if word_set_id is not None:
+        query["_id"] = {"$in": (await find_word_set(user_id, word_set_id)).card_ids}
     if search := (q.strip() if q else ""):
         pattern = {"$regex": re.escape(search), "$options": "i"}
         matched = (

@@ -8,6 +8,7 @@ from app.models.flashcard import GlobalFlashcard, UserFlashcard
 from app.models.review import ReviewLog
 from app.models.setting import SystemSetting
 from app.models.user import User
+from app.models.word_set import WordSet
 
 
 async def ensure_user_indexes(database) -> None:
@@ -31,5 +32,12 @@ async def setup_beanie() -> None:
     await ensure_user_indexes(db)
     await init_beanie(
         database=db,
-        document_models=[User, GlobalFlashcard, UserFlashcard, ReviewLog, SystemSetting],
+        document_models=[
+            User,
+            GlobalFlashcard,
+            UserFlashcard,
+            ReviewLog,
+            SystemSetting,
+            WordSet,
+        ],
     )

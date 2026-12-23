@@ -6,6 +6,7 @@ from app.models.flashcard import UserFlashcard
 from app.models.review import ReviewLog
 from app.models.setting import SystemSetting
 from app.models.user import User
+from app.models.word_set import WordSet
 from app.schemas.auth import UserMeResponse
 from app.schemas.user import PreferenceLimits, UpdatePreferencesRequest, UserPreferencesResponse
 from app.services.avatar_service import avatar_url, owned_avatar_key
@@ -83,6 +84,7 @@ async def delete_account(current_user: User) -> dict[str, str]:
         {"user_id": current_user.id, "image_key": {"$ne": None}}
     ).to_list()
     await ReviewLog.find({"user_id": current_user.id}).delete()
+    await WordSet.find({"user_id": current_user.id}).delete()
     await UserFlashcard.find({"user_id": current_user.id}).delete()
     await current_user.delete()
     await asyncio.gather(

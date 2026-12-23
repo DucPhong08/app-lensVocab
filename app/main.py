@@ -230,13 +230,14 @@ def create_app() -> FastAPI:
         logger.exception("unhandled_server_exception: %s", exc)
         return _error_response(500, "INTERNAL_SERVER_ERROR", "Internal Server Error")
 
-    from app.routers import admin, auth, flashcards, review, users, vision
+    from app.routers import admin, auth, flashcards, review, users, vision, word_sets
 
     app.include_router(auth.router, tags=["Auth"])
     app.include_router(users.router, tags=["Users"])
     app.include_router(admin.router, tags=["Admin"])
     app.include_router(vision.router, prefix="/vision", tags=["Vision"])
     app.include_router(flashcards.router, tags=["Flashcards"])
+    app.include_router(word_sets.router, tags=["Word Sets"])
     app.include_router(review.router, tags=["Review"])
     return app
 
