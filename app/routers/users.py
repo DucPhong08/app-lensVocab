@@ -4,11 +4,31 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.dependencies.auth import get_current_user
 from app.models.user import User
+from app.schemas.auth import UserMeResponse
 from app.schemas.user import UpdatePreferencesRequest, UserPreferencesResponse
+from app.services.plus_trial_service import PlusTrialUnavailableError, activate_trial
 from app.services.tier_service import TierPolicyViolation
-from app.services.user_service import delete_account, read_preferences, update_preferences
+from app.services.user_service import (
+    delete_account,
+    read_preferences,
+    read_profile,
+    update_preferences,
+)
 
 router = APIRouter()
+
+
+@router.post(
+    "/users/me/plus-trial",
+    response_model=UserMeResponse,
+    summary="Activate a one-month Plus trial without payment or automatic renewal",
+)
+async def activate_my_plus_trial(current_user: User = Depends(get_current_user)) -> UserMeResponse:
+    try:
+        user = await activate_trial(current_user)
+    except PlusTrialUnavailableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return await read_profile(user)
 
 
 @router.get(
