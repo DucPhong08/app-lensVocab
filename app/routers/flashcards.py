@@ -12,6 +12,7 @@ from app.models.user import User
 from app.redis_client import get_redis
 from app.routers.vision import read_validated_image
 from app.schemas.flashcard import (
+    AudioPart,
     CardImageResponse,
     ConfirmFlashcardRequest,
     CropBox,
@@ -28,6 +29,7 @@ from app.services.card_image_service import (
 )
 from app.services.flashcard_service import (
     CardAudioNotFoundError,
+    CardAudioUnavailableError,
     DraftExpiredError,
     FlashcardDeleteNotFoundError,
     confirm_card,
@@ -105,16 +107,19 @@ async def delete_user_flashcard(
 @router.get(
     "/flashcards/{user_flashcard_id}/audio",
     response_model=FlashcardAudioResponse,
-    summary="Fetch pronunciation audio for an owned flashcard",
+    summary="Fetch word or example audio for an owned flashcard, generating it when missing",
 )
 async def get_flashcard_audio(
     user_flashcard_id: uuid.UUID,
+    part: AudioPart = Query("word"),
     current_user: User = Depends(get_current_user),
 ) -> FlashcardAudioResponse:
     try:
-        return await get_card_audio(current_user.id, user_flashcard_id)
+        return await get_card_audio(current_user.id, user_flashcard_id, part)
     except CardAudioNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CardAudioUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _card_image_http_error(exc: CardImageError) -> HTTPException:

@@ -39,7 +39,7 @@ Bổ sung `DELETE /flashcards/{user_flashcard_id}` (xóa thẻ đã lưu, log ô
 
 Route `/flashcards` giữ dạng mảng cho client cũ nhưng mặc định chỉ 50, tối đa 100 thẻ/request và audio là null. Client phải chuyển sang phân trang/tải audio riêng. `/review/today` cũng không gửi audio base64.
 
-`GET /flashcards/{user_flashcard_id}/audio` trả `{ "audio_base64": "..." }`. Server kiểm tra thẻ thuộc user hiện tại trước khi tra audio. Không thuộc sở hữu/mất thẻ trả 404 `FLASHCARD_NOT_FOUND`; audio chưa có trả 404 `AUDIO_NOT_AVAILABLE`. Endpoint không sinh AI/Polly mới và không cho tải audio qua từ khóa tùy ý.
+`GET /flashcards/{user_flashcard_id}/audio?part=word|example_1|example_2` (mặc định `word`) trả `{ "part": "...", "audio_base64": "..." }`. Server kiểm tra thẻ thuộc user hiện tại trước khi tra audio. Không thuộc sở hữu/mất thẻ trả 404 `FLASHCARD_NOT_FOUND`; thẻ không có nội dung để đọc trả 404 `AUDIO_NOT_AVAILABLE`. Audio còn thiếu được Polly tạo ở lần nghe đầu tiên rồi lưu vào thẻ chung để dùng lại cho mọi user; Polly lỗi trả 503 `AUDIO_GENERATION_FAILED`. Quét trúng từ có sẵn nhưng thiếu audio cũng được bổ sung audio của từ. Không cho tải audio qua từ khóa tùy ý.
 
 App tải trang đầu rồi có nút Xem thêm; tổng số từ lấy từ server. Tìm kiếm/bộ lọc tiếp tục tải các trang còn lại theo yêu cầu để tìm đầy đủ kho từ, thay vì khẳng định không có kết quả chỉ từ trang đầu. Ôn tập vẫn dùng hàng đợi riêng, không phụ thuộc trang kho từ đã tải. Khi bấm loa, app tải audio của đúng thẻ; nếu kết quả scan đã có audio thì phát trực tiếp. Đổi tài khoản hủy hiệu lực kết quả đang tải.
 

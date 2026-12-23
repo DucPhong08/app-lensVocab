@@ -14,6 +14,9 @@ class ConfirmFlashcardRequest(BaseModel):
     ]
 
 
+AudioPart = Literal["word", "example_1", "example_2"]
+
+
 class CardItemBase(BaseModel):
     user_flashcard_id: uuid.UUID
     keyword: str
@@ -80,7 +83,19 @@ class FlashcardPageResponse(BaseModel):
     next_offset: int | None
 
 
+class FlashcardAudioSource(BaseModel):
+    """Mongo projection with the texts that can be read aloud and their stored audio."""
+
+    keyword: str
+    example_1: str
+    example_2: str
+    audio_base64: str | None = None
+    example_1_audio_base64: str | None = None
+    example_2_audio_base64: str | None = None
+
+
 class FlashcardAudioResponse(BaseModel):
+    part: AudioPart = "word"
     audio_base64: str | None = None
 
 

@@ -71,23 +71,43 @@ async def _find_exact_mongodb(keyword: str) -> GlobalFlashcard | None:
     return await GlobalFlashcard.find_one({"keyword": keyword})
 
 
-async def _safe_synthesize(keyword: str) -> str | None:
+async def _safe_synthesize(text: str) -> str | None:
     try:
-        return await synthesize_speech(keyword)
+        return await synthesize_speech(text)
     except Exception as exc:
         logger.error("polly_tts_failed: %s", exc)
         return None
 
 
+async def fill_card_audio(query: dict[str, Any], field: str, text: str) -> str | None:
+    """Synthesize missing audio and store it on the shared card without replacing existing audio."""
+    audio = await _safe_synthesize(text)
+    if audio is not None:
+        await GlobalFlashcard.find_one({**query, field: None}).update({"$set": {field: audio}})
+    return audio
+
+
+async def _with_word_audio(payload: FlashcardPayload, redis: aioredis.Redis) -> FlashcardPayload:
+    """Backfill word audio for imported cards; unsaved drafts only refresh the Redis copy."""
+    if payload.audio_base64:
+        return payload
+    audio = await fill_card_audio({"keyword": payload.keyword}, "audio_base64", payload.keyword)
+    if audio is None:
+        return payload
+    payload = replace(payload, audio_base64=audio)
+    await _save_to_redis(redis, payload)
+    return payload
+
+
 async def _lookup(normalized: str, redis: aioredis.Redis) -> FlashcardPayload | None:
     if (cached := await _get_from_redis(redis, normalized)) is not None:
         logger.info("cache_hit=redis keyword=%s", normalized)
-        return cached
+        return await _with_word_audio(cached, redis)
     if (exact := await _find_exact_mongodb(normalized)) is not None:
         logger.info("cache_hit=mongodb_exact keyword=%s", normalized)
         payload = _payload_from_document(exact, source="mongodb", is_draft=False)
         await _save_to_redis(redis, payload)
-        return payload
+        return await _with_word_audio(payload, redis)
     return None
 
 

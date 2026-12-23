@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import os
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+os.environ.setdefault("SECRET_KEY", "local-card-audio-test-secret-not-for-production")
+
+from app.schemas.flashcard import FlashcardAudioSource  # noqa: E402
+from app.services import cache_service, flashcard_service  # noqa: E402
+from app.services.cache_service import FlashcardPayload  # noqa: E402
+
+
+def source(**audio) -> FlashcardAudioSource:
+    return FlashcardAudioSource(
+        keyword="cat", example_1="The cat sleeps.", example_2="Cats see well.", **audio
+    )
+
+
+class CardAudioTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.global_id = uuid.uuid4()
+        self.project = AsyncMock()
+        self.update = AsyncMock()
+        self.find_one = Mock(return_value=SimpleNamespace(project=self.project, update=self.update))
+        self.speech = AsyncMock(return_value="new-audio")
+        owned = SimpleNamespace(global_flashcard_id=self.global_id)
+        self.user_cards = SimpleNamespace(find_one=AsyncMock(return_value=owned))
+        global_cards = SimpleNamespace(find_one=self.find_one)
+        for target, name, value in (
+            (flashcard_service, "UserFlashcard", self.user_cards),
+            (flashcard_service, "GlobalFlashcard", global_cards),
+            (cache_service, "GlobalFlashcard", global_cards),
+            (cache_service, "synthesize_speech", self.speech),
+        ):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def fetch(self, *part):
+        return await flashcard_service.get_card_audio(uuid.uuid4(), uuid.uuid4(), *part)
+
+    async def test_stored_audio_is_reused(self):
+        self.project.return_value = source(audio_base64="stored")
+        self.assertEqual((await self.fetch()).audio_base64, "stored")
+        self.speech.assert_not_awaited()
+        self.update.assert_not_awaited()
+
+    async def test_missing_word_audio_is_generated_and_stored(self):
+        self.project.return_value = source()
+        self.assertEqual((await self.fetch()).audio_base64, "new-audio")
+        self.speech.assert_awaited_once_with("cat")
+        self.find_one.assert_called_with({"_id": self.global_id, "audio_base64": None})
+        self.update.assert_awaited_once_with({"$set": {"audio_base64": "new-audio"}})
+
+    async def test_example_audio_uses_its_own_text_and_field(self):
+        self.project.return_value = source()
+        response = await self.fetch("example_2")
+        self.assertEqual((response.part, response.audio_base64), ("example_2", "new-audio"))
+        self.speech.assert_awaited_once_with("Cats see well.")
+        self.find_one.assert_called_with({"_id": self.global_id, "example_2_audio_base64": None})
+        self.update.assert_awaited_once_with({"$set": {"example_2_audio_base64": "new-audio"}})
+
+    async def test_polly_failure_is_reported_and_not_stored(self):
+        self.project.return_value = source()
+        self.speech.side_effect = RuntimeError("polly down")
+        with (
+            self.assertLogs(cache_service.logger, "ERROR"),
+            self.assertRaises(flashcard_service.CardAudioUnavailableError),
+        ):
+            await self.fetch()
+        self.update.assert_not_awaited()
+
+    async def test_unowned_or_empty_card_generates_nothing(self):
+        for owned, card in ((None, None), (self.user_cards.find_one.return_value, None)):
+            self.user_cards.find_one.return_value = owned
+            self.project.return_value = card
+            with self.assertRaises(flashcard_service.CardAudioNotFoundError):
+                await self.fetch("example_1")
+        self.speech.assert_not_awaited()
+
+    async def test_scan_lookup_backfills_audio_but_survives_polly_failure(self):
+        payload = FlashcardPayload("cat", None, "con mèo", "a", "b", [], None, "redis", False)
+        redis = SimpleNamespace(set=AsyncMock())
+        filled = await cache_service._with_word_audio(payload, redis)
+        self.assertEqual(filled.audio_base64, "new-audio")
+        redis.set.assert_awaited_once()
+        self.speech.side_effect = RuntimeError("polly down")
+        with self.assertLogs(cache_service.logger, "ERROR"):
+            self.assertIs(await cache_service._with_word_audio(payload, redis), payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

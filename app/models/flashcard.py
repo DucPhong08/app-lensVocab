@@ -26,6 +26,8 @@ class GlobalFlashcard(Document):
     example_2: str
     related_words: list[str] = []
     audio_base64: str | None = None
+    example_1_audio_base64: str | None = None
+    example_2_audio_base64: str | None = None
     embedding: list[float] | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 

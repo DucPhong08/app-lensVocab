@@ -44,7 +44,7 @@ app/
 | GET | `/flashcards/page` | Phân trang `{ items, total, next_offset }` kèm tìm kiếm `q` và lọc `filter=all\|new\|reviewed` |
 | GET | `/flashcards` | Mảng legacy giới hạn (`limit <= 100`), không kèm audio |
 | DELETE | `/flashcards/{user_flashcard_id}` | Xóa một thẻ đã lưu cùng lịch sử ôn và ảnh riêng |
-| GET | `/flashcards/{user_flashcard_id}/audio` | Tải `audio_base64` theo yêu cầu cho thẻ thuộc sở hữu |
+| GET | `/flashcards/{user_flashcard_id}/audio` | Tải `audio_base64` của từ hoặc câu mẫu (`part`) cho thẻ thuộc sở hữu, tự tạo khi thiếu |
 | PUT/GET/DELETE | `/flashcards/{user_flashcard_id}/image` | Tải lên (`photo`/`sticker` + `crop`), lấy signed URL hoặc xóa ảnh riêng |
 | GET | `/review/today` | Hàng đợi từ đến hạn ôn hôm nay, giới hạn theo mục tiêu cá nhân và gói cước |
 | POST | `/review/{user_flashcard_id}` | Chấm điểm SM-2 (`quality` 0–5, `review_id` idempotent) |
