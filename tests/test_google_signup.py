@@ -10,9 +10,30 @@ os.environ.setdefault("SECRET_KEY", "local-google-flow-test-secret-not-for-produ
 
 from pymongo.errors import DuplicateKeyError  # noqa: E402
 
+from app.config import Settings  # noqa: E402
 from app.schemas.auth import GoogleTokenResponse  # noqa: E402
 from app.services import google_auth_service as service  # noqa: E402
 from app.services.auth_service import UserInactiveError  # noqa: E402
+
+
+class GoogleSettingsTests(unittest.TestCase):
+    def test_default_matches_mobile_web_client(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = Settings(_env_file=None, SECRET_KEY="test-only-secret")
+        self.assertEqual(
+            settings.GOOGLE_WEB_CLIENT_ID,
+            "501763924557-7urbitjif7lbs63evnutcqbcilo98qhr.apps.googleusercontent.com",
+        )
+
+    def test_environment_can_override_public_client(self):
+        with patch.dict(os.environ, {"GOOGLE_WEB_CLIENT_ID": "another-web-client"}, clear=True):
+            settings = Settings(_env_file=None, SECRET_KEY="test-only-secret")
+        self.assertEqual(settings.GOOGLE_WEB_CLIENT_ID, "another-web-client")
+
+    def test_explicit_empty_environment_still_disables_google(self):
+        with patch.dict(os.environ, {"GOOGLE_WEB_CLIENT_ID": ""}, clear=True):
+            settings = Settings(_env_file=None, SECRET_KEY="test-only-secret")
+        self.assertEqual(settings.GOOGLE_WEB_CLIENT_ID, "")
 
 
 class GoogleSignupTests(unittest.IsolatedAsyncioTestCase):

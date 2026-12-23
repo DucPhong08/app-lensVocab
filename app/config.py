@@ -20,7 +20,10 @@ class Settings(BaseSettings):
 
     # Fail fast on boot if unset rather than running with a known default secret.
     SECRET_KEY: str = Field(repr=False)
-    GOOGLE_WEB_CLIENT_ID: str = ""
+    # Public OAuth audience; deployments may override it or set it empty to disable Google.
+    GOOGLE_WEB_CLIENT_ID: str = (
+        "501763924557-7urbitjif7lbs63evnutcqbcilo98qhr.apps.googleusercontent.com"
+    )
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
