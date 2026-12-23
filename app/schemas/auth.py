@@ -73,6 +73,7 @@ class UserMeResponse(BaseModel):
     username: str | None = None
     email: str | None = None
     display_name: str | None
+    avatar_url: str | None = None
     google_linked: bool = False
     account_tier: AccountTier
     plus_trial_started_at: datetime | None = None

@@ -10,7 +10,7 @@ from redis.exceptions import RedisError
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.redis_client import get_redis
-from app.routers.vision import read_validated_image
+from app.routers.vision import image_http_error, read_validated_image
 from app.schemas.flashcard import (
     AudioPart,
     CardImageResponse,
@@ -122,11 +122,6 @@ async def get_flashcard_audio(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-def _card_image_http_error(exc: CardImageError) -> HTTPException:
-    headers = {"Retry-After": "2"} if exc.status == 429 else None
-    return HTTPException(status_code=exc.status, detail=str(exc), headers=headers)
-
-
 @router.put(
     "/flashcards/{user_flashcard_id}/image",
     response_model=CardImageResponse,
@@ -153,7 +148,7 @@ async def upload_flashcard_image(
             style=style,
         )
     except CardImageError as exc:
-        raise _card_image_http_error(exc) from exc
+        raise image_http_error(exc) from exc
 
 
 @router.get(
@@ -167,7 +162,7 @@ async def flashcard_image(
     try:
         return await get_card_image(current_user.id, user_flashcard_id)
     except CardImageError as exc:
-        raise _card_image_http_error(exc) from exc
+        raise image_http_error(exc) from exc
 
 
 @router.delete(
@@ -181,4 +176,4 @@ async def remove_flashcard_image(
     try:
         return await delete_card_image(current_user.id, user_flashcard_id)
     except CardImageError as exc:
-        raise _card_image_http_error(exc) from exc
+        raise image_http_error(exc) from exc

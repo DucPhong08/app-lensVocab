@@ -14,6 +14,8 @@ from app.services.sticker_service import StickerError, sticker
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
+# Longest side in pixels; other photos keep up to 1600.
+_TARGET_MAX = {"sticker": 768, "avatar": 640}
 
 _sticker_gate = BoundedSemaphore(1)
 _photo_gate = BoundedSemaphore(2)
@@ -88,7 +90,7 @@ def _prepare_image(data: bytes, crop: CropBox | None = None, *, style: str = "ph
             raw_pixels = source.width * source.height
             if raw_pixels > MAX_IMAGE_PIXELS:
                 raise CardImageError("IMAGE_PIXEL_LIMIT_EXCEEDED", 413)
-            target_max = 768 if style == "sticker" else 1600
+            target_max = _TARGET_MAX.get(style, 1600)
             if raw_format == "JPEG":
                 _subsample_jpeg(source, crop, target_max)
             source.load()

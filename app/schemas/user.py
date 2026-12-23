@@ -25,6 +25,10 @@ class UpdatePreferencesRequest(NonNullPatchModel):
     max_detected_objects: int | None = Field(None, ge=1, le=10)
 
 
+class AvatarResponse(BaseModel):
+    avatar_url: str | None = None
+
+
 class PreferenceLimits(BaseModel):
     allowed_voices: list[str]
     allowed_speeds: list[float]

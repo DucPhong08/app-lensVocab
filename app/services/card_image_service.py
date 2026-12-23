@@ -118,20 +118,24 @@ def _signed_url(card: UserFlashcard) -> str:
     if not owned_image_key(card):
         raise CardImageError("IMAGE_NOT_AVAILABLE", 404)
     assert card.image_key is not None
+    return signed_url(card.image_key)
+
+
+def signed_url(image_key: str) -> str:
     client = _s3_client()
     now = time.monotonic()
     with _url_cache_lock:
-        if cached := _lookup_cached_url(client, card.image_key, now):
+        if cached := _lookup_cached_url(client, image_key, now):
             return cached
     try:
         url = client.generate_presigned_url(
             "get_object",
-            Params={"Bucket": settings.S3_IMAGE_BUCKET, "Key": card.image_key},
+            Params={"Bucket": settings.S3_IMAGE_BUCKET, "Key": image_key},
             ExpiresIn=settings.S3_IMAGE_URL_TTL_SECONDS,
         )
     except (BotoCoreError, ClientError) as exc:
         raise CardImageError("IMAGE_STORAGE_UNAVAILABLE", 503) from exc
-    key = _url_key(client, card.image_key)
+    key = _url_key(client, image_key)
     with _url_cache_lock:
         _url_cache[key] = (url, now + max(30.0, settings.S3_IMAGE_URL_TTL_SECONDS * 0.75))
         _url_cache.move_to_end(key)
@@ -182,7 +186,7 @@ async def get_card_image(user_id: uuid.UUID, card_id: uuid.UUID) -> CardImageRes
     )
 
 
-def _put_object(key: str, data: bytes) -> None:
+def put_object(key: str, data: bytes) -> None:
     try:
         _s3_client().put_object(
             Bucket=settings.S3_IMAGE_BUCKET,
@@ -196,47 +200,50 @@ def _put_object(key: str, data: bytes) -> None:
         raise CardImageError("IMAGE_STORAGE_UNAVAILABLE", 503) from exc
 
 
-def _delete_object(card: UserFlashcard) -> None:
-    if not owned_image_key(card):
-        return
+def _delete_object(image_key: str) -> None:
     try:
         client = _s3_client()
         if not settings.S3_IMAGE_ENDPOINT_URL:
-            client.delete_object(Bucket=settings.S3_IMAGE_BUCKET, Key=card.image_key)
+            client.delete_object(Bucket=settings.S3_IMAGE_BUCKET, Key=image_key)
             return
         pages = client.get_paginator("list_object_versions").paginate(
-            Bucket=settings.S3_IMAGE_BUCKET, Prefix=card.image_key
+            Bucket=settings.S3_IMAGE_BUCKET, Prefix=image_key
         )
         versions = [
             item
             for page in pages
             for field in ("Versions", "DeleteMarkers")
             for item in page.get(field, [])
-            if item["Key"] == card.image_key
+            if item["Key"] == image_key
         ]
         for item in versions:
             client.delete_object(
-                Bucket=settings.S3_IMAGE_BUCKET, Key=card.image_key, VersionId=item["VersionId"]
+                Bucket=settings.S3_IMAGE_BUCKET, Key=image_key, VersionId=item["VersionId"]
             )
     except (BotoCoreError, ClientError) as exc:
         raise CardImageError("IMAGE_STORAGE_UNAVAILABLE", 503) from exc
 
 
 async def cleanup_card_image(card: UserFlashcard) -> None:
-    if not owned_image_key(card):
+    if owned_image_key(card):
+        await cleanup_image(card.image_key)
+
+
+async def cleanup_image(image_key: str | None) -> None:
+    if not image_key:
         return
-    _evict_cached_url(card.image_key)
+    _evict_cached_url(image_key)
     for attempt in range(3):
         try:
-            await asyncio.to_thread(_delete_object, card)
+            await asyncio.to_thread(_delete_object, image_key)
             return
         except CardImageError:
             if attempt < 2:
                 await asyncio.sleep(CLEANUP_RETRY_DELAY * (attempt + 1))
-    logger.warning("card_image_cleanup_failed attempts=3 card_id=%s", card.id)
+    logger.warning("image_cleanup_failed attempts=3 key=%s", image_key)
 
 
-async def _protected(operation: Coroutine[Any, Any, CardImageResponse]) -> CardImageResponse:
+async def protected[T](operation: Coroutine[Any, Any, T]) -> T:
     task = asyncio.create_task(operation)
     _image_operations.add(task)
 
@@ -280,7 +287,7 @@ async def _replace_image(card: UserFlashcard, content: bytes, style: str) -> Car
     key = f"user-images/{card.user_id.hex}/{card.id.hex}/{uuid.uuid4().hex}.{ext}"
     updated = card.model_copy(update={"image_key": key})
     try:
-        await asyncio.to_thread(_put_object, key, content)
+        await asyncio.to_thread(put_object, key, content)
         await _update_image_key(card, key)
     except Exception as exc:
         if not (isinstance(exc, CardImageError) and str(exc) == "IMAGE_UPDATE_UNCERTAIN"):
@@ -291,7 +298,7 @@ async def _replace_image(card: UserFlashcard, content: bytes, style: str) -> Car
     return CardImageResponse(image_url=urls.get(updated.id), has_image=True, image_style=style)
 
 
-async def _prepare_image_bounded(
+async def prepare_image_bounded(
     data: bytes, crop: CropBox | None = None, *, style: str = "photo"
 ) -> bytes:
     loop = asyncio.get_running_loop()
@@ -326,9 +333,9 @@ async def set_card_image(
     card = await _owned_card(user_id, card_id)
     if not settings.S3_IMAGE_BUCKET:
         raise CardImageError("IMAGE_STORAGE_NOT_CONFIGURED", 503)
-    content = await _prepare_image_bounded(data, crop, style=style)
+    content = await prepare_image_bounded(data, crop, style=style)
     del data
-    return await _protected(_replace_image(card, content, style))
+    return await protected(_replace_image(card, content, style))
 
 
 async def _remove_image(card: UserFlashcard) -> CardImageResponse:
@@ -339,4 +346,4 @@ async def _remove_image(card: UserFlashcard) -> CardImageResponse:
 
 async def delete_card_image(user_id: uuid.UUID, card_id: uuid.UUID) -> CardImageResponse:
     card = await _owned_card(user_id, card_id)
-    return await _protected(_remove_image(card)) if card.image_key else CardImageResponse()
+    return await protected(_remove_image(card)) if card.image_key else CardImageResponse()

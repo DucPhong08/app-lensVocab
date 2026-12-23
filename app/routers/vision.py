@@ -19,6 +19,7 @@ from app.services.guest_quota_service import (
     consume_guest_quota,
     consume_guest_selection_quota,
 )
+from app.services.image_codec import CardImageError
 from app.services.quota_service import (
     MaintenanceModeError,
     QuotaExceededError,
@@ -65,6 +66,11 @@ async def read_validated_image(file: UploadFile) -> bytes:
         return image_bytes
     finally:
         await file.close()
+
+
+def image_http_error(exc: CardImageError) -> HTTPException:
+    headers = {"Retry-After": "2"} if exc.status == 429 else None
+    return HTTPException(status_code=exc.status, detail=str(exc), headers=headers)
 
 
 def scan_http_error(exc: Exception) -> HTTPException:

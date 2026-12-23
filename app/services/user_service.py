@@ -9,7 +9,8 @@ from app.models.setting import SystemSetting
 from app.models.user import User
 from app.schemas.auth import UserMeResponse
 from app.schemas.user import PreferenceLimits, UpdatePreferencesRequest, UserPreferencesResponse
-from app.services.card_image_service import cleanup_card_image
+from app.services.avatar_service import avatar_url, owned_avatar_key
+from app.services.card_image_service import cleanup_card_image, cleanup_image
 from app.services.plus_trial_service import trial_eligible
 from app.services.quota_service import effective_daily_quota
 from app.services.system_setting_service import fetch_system_settings
@@ -55,6 +56,7 @@ async def read_profile(current_user: User) -> UserMeResponse:
     response = UserMeResponse.model_validate(current_user, from_attributes=True)
     return response.model_copy(
         update={
+            "avatar_url": await avatar_url(current_user),
             "google_linked": bool(current_user.google_sub),
             "plus_trial_eligible": trial_eligible(current_user),
             "daily_quota_left": quota_left,
@@ -85,8 +87,9 @@ async def delete_account(current_user: User) -> dict[str, str]:
     await ReviewLog.find({"user_id": current_user.id}).delete()
     await UserFlashcard.find({"user_id": current_user.id}).delete()
     await current_user.delete()
-    if cards_with_images:
-        await asyncio.gather(
-            *(cleanup_card_image(card) for card in cards_with_images), return_exceptions=True
-        )
+    await asyncio.gather(
+        cleanup_image(owned_avatar_key(current_user)),
+        *(cleanup_card_image(card) for card in cards_with_images),
+        return_exceptions=True,
+    )
     return {"message": "ACCOUNT_DELETED"}
