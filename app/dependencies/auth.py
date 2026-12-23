@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.models.user import User
 from app.services.auth_service import decode_access_token
+from app.services.plus_trial_service import expire_trial
 
 security = HTTPBearer(
     auto_error=False,
@@ -37,7 +38,7 @@ async def get_current_user(
     user = await User.get(user_uuid)
     if user is None or not user.is_active:
         raise _unauthorized("USER_NOT_FOUND_OR_INACTIVE")
-    return user
+    return await expire_trial(user)
 
 
 async def get_current_admin(user: User = Depends(get_current_user)) -> User:

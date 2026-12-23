@@ -7,8 +7,10 @@ from app.models.flashcard import UserFlashcard
 from app.models.review import ReviewLog
 from app.models.setting import SystemSetting
 from app.models.user import User
-from app.schemas.user import UpdatePreferencesRequest, UserPreferencesResponse
+from app.schemas.auth import UserMeResponse
+from app.schemas.user import PreferenceLimits, UpdatePreferencesRequest, UserPreferencesResponse
 from app.services.card_image_service import cleanup_card_image
+from app.services.plus_trial_service import trial_eligible
 from app.services.quota_service import effective_daily_quota
 from app.services.system_setting_service import fetch_system_settings
 from app.services.tier_service import (
@@ -45,6 +47,21 @@ async def read_preferences_and_quota(
     return (
         _build_preferences_response(current_user, sys_settings),
         effective_daily_quota(current_user, sys_settings),
+    )
+
+
+async def read_profile(current_user: User) -> UserMeResponse:
+    preferences, quota_left = await read_preferences_and_quota(current_user)
+    response = UserMeResponse.model_validate(current_user, from_attributes=True)
+    return response.model_copy(
+        update={
+            "google_linked": bool(current_user.google_sub),
+            "plus_trial_eligible": trial_eligible(current_user),
+            "daily_quota_left": quota_left,
+            "preferences": preferences.preferences,
+            "scan_settings": preferences.scan_settings,
+            "preference_limits": PreferenceLimits.model_validate(preferences.model_dump()),
+        }
     )
 
 

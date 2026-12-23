@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import AliasChoices, BaseModel, Field, StringConstraints, field_validator
@@ -74,6 +75,9 @@ class UserMeResponse(BaseModel):
     display_name: str | None
     google_linked: bool = False
     account_tier: AccountTier
+    plus_trial_started_at: datetime | None = None
+    plus_trial_expires_at: datetime | None = None
+    plus_trial_eligible: bool = False
     daily_quota_left: int
     is_active: bool
     preferences: UserPreferences = Field(default_factory=UserPreferences)

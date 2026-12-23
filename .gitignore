@@ -5,6 +5,7 @@ ENV/
 
 # Environment Variables & Secrets (Không bao giờ commit file này)
 .env
+.local/
 
 # Python Cache & Bytecode
 __pycache__/

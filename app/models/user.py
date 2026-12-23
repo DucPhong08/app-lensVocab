@@ -32,6 +32,8 @@ class User(Document):
     google_sub: str | None = Field(default=None, repr=False)
     display_name: str | None = None
     account_tier: AccountTier = AccountTier.FREE
+    plus_trial_started_at: datetime | None = None
+    plus_trial_expires_at: datetime | None = None
     preferences: UserPreferences = Field(default_factory=UserPreferences)
     daily_quota_left: int = 10
     quota_reset_date: date | None = None

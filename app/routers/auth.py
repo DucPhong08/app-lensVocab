@@ -13,7 +13,6 @@ from app.schemas.auth import (
     TokenResponse,
     UserMeResponse,
 )
-from app.schemas.user import PreferenceLimits
 from app.services.auth_service import (
     EmailAlreadyRegisteredError,
     InvalidCredentialsError,
@@ -29,7 +28,7 @@ from app.services.google_auth_service import (
     link_google,
 )
 from app.services.guest_quota_service import AuthRateLimitError, consume_auth_quota
-from app.services.user_service import read_preferences_and_quota
+from app.services.user_service import read_profile
 
 router = APIRouter()
 
@@ -80,17 +79,7 @@ async def login(request: Request, body: LoginRequest) -> TokenResponse:
     "/auth/me", response_model=UserMeResponse, summary="Get current user profile and scan quota"
 )
 async def get_me(current_user: User = Depends(get_current_user)) -> UserMeResponse:
-    preferences, quota_left = await read_preferences_and_quota(current_user)
-    response = UserMeResponse.model_validate(current_user, from_attributes=True)
-    return response.model_copy(
-        update={
-            "google_linked": bool(current_user.google_sub),
-            "daily_quota_left": quota_left,
-            "preferences": preferences.preferences,
-            "scan_settings": preferences.scan_settings,
-            "preference_limits": PreferenceLimits.model_validate(preferences.model_dump()),
-        }
-    )
+    return await read_profile(current_user)
 
 
 @router.post(
