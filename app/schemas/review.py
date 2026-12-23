@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 
 from pydantic import BaseModel, Field
@@ -9,6 +10,25 @@ from app.schemas.flashcard import CardItemBase
 
 class ReviewCardResponse(CardItemBase):
     pass
+
+
+class DailyCount(BaseModel):
+    date: dt.date
+    count: int
+
+
+class MemoryLevels(BaseModel):
+    new: int = Field(0, description="Never recalled, or forgotten at the last review.")
+    learning: int = Field(0, description="Recalled 1 or 2 times in a row.")
+    mastered: int = Field(0, description="Recalled at least 3 times in a row.")
+
+
+class ReviewSummaryResponse(BaseModel):
+    schedule: list[DailyCount] = Field(
+        description="Cards due on each of the next 7 UTC days, starting tomorrow."
+    )
+    upcoming: list[ReviewCardResponse]
+    memory: MemoryLevels
 
 
 class SubmitReviewRequest(BaseModel):

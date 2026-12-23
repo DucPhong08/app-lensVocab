@@ -6,10 +6,20 @@ from pymongo.errors import PyMongoError
 from app.dependencies.auth import get_current_admin
 from app.models.setting import SystemSetting
 from app.models.user import User
-from app.schemas.admin import UpdateSystemSettingRequest
+from app.schemas.admin import AdminStatsResponse, UpdateSystemSettingRequest
+from app.services.admin_stats_service import fetch_admin_stats
 from app.services.system_setting_service import fetch_system_settings, update_system_settings
 
 router = APIRouter()
+
+
+@router.get(
+    "/admin/stats",
+    response_model=AdminStatsResponse,
+    summary="Get user, card and review totals",
+)
+async def get_admin_stats(current_user: User = Depends(get_current_admin)) -> AdminStatsResponse:
+    return await fetch_admin_stats()
 
 
 @router.get(

@@ -6,10 +6,16 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from app.dependencies.auth import get_current_user
 from app.models.user import User
-from app.schemas.review import ReviewCardResponse, SubmitReviewRequest, SubmitReviewResponse
+from app.schemas.review import (
+    ReviewCardResponse,
+    ReviewSummaryResponse,
+    SubmitReviewRequest,
+    SubmitReviewResponse,
+)
 from app.services.review_service import (
     FlashcardNotFoundError,
     ReviewConflictError,
+    fetch_review_summary,
     fetch_today_queue,
     submit_review,
 )
@@ -26,6 +32,17 @@ async def get_today_review_queue(
     current_user: User = Depends(get_current_user),
 ) -> list[ReviewCardResponse]:
     return await fetch_today_queue(current_user)
+
+
+@router.get(
+    "/review/summary",
+    response_model=ReviewSummaryResponse,
+    summary="Get the next scheduled cards and how well the saved words are remembered",
+)
+async def get_review_summary(
+    current_user: User = Depends(get_current_user),
+) -> ReviewSummaryResponse:
+    return await fetch_review_summary(current_user.id)
 
 
 @router.post(

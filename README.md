@@ -47,7 +47,9 @@ app/
 | GET | `/flashcards/{user_flashcard_id}/audio` | Tải `audio_base64` của từ hoặc câu mẫu (`part`) cho thẻ thuộc sở hữu, tự tạo khi thiếu |
 | PUT/GET/DELETE | `/flashcards/{user_flashcard_id}/image` | Tải lên (`photo`/`sticker` + `crop`), lấy signed URL hoặc xóa ảnh riêng |
 | GET | `/review/today` | Hàng đợi từ đến hạn ôn hôm nay, giới hạn theo mục tiêu cá nhân và gói cước |
+| GET | `/review/summary` | Số từ đến hạn trong 7 ngày tới, 3 từ sắp đến lượt ôn và số từ mới, đang nhớ, đã thuộc |
 | POST | `/review/{user_flashcard_id}` | Chấm điểm SM-2 (`quality` 0–5, `review_id` idempotent) |
+| GET | `/admin/stats` | Số người dùng, người dùng Plus, người mới, thẻ đã lưu và lượt ôn 7 ngày (chỉ admin) |
 | GET/PATCH | `/admin/settings` | Xem/cập nhật cấu hình hệ thống động (chỉ admin đang hoạt động) |
 
 ## Chạy local

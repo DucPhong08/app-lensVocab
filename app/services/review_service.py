@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from pymongo.errors import DuplicateKeyError
 
@@ -10,11 +11,21 @@ from app.models.flashcard import FlashcardStatus, UserFlashcard
 from app.models.review import ReviewLog
 from app.models.user import User
 from app.schemas.flashcard import card_fields
-from app.schemas.review import ReviewCardResponse, SubmitReviewResponse
+from app.schemas.review import (
+    DailyCount,
+    MemoryLevels,
+    ReviewCardResponse,
+    ReviewSummaryResponse,
+    SubmitReviewResponse,
+)
 from app.services.flashcard_service import hydrate_user_cards
 from app.services.sm2_service import compute_sm2
 from app.services.system_setting_service import fetch_system_settings
 from app.services.tier_service import review_goal
+
+_UPCOMING_CARDS = 3
+_SCHEDULE_DAYS = 7
+_MASTERED_REPETITIONS = 3
 
 
 class FlashcardNotFoundError(Exception):
@@ -41,12 +52,49 @@ async def fetch_today_queue(current_user: User) -> list[ReviewCardResponse]:
         .limit(effective_cap)
         .to_list()
     )
-    if not due_cards:
+    return await _review_cards(due_cards)
+
+
+async def _review_cards(cards: list[UserFlashcard]) -> list[ReviewCardResponse]:
+    if not cards:
         return []
     return [
         ReviewCardResponse(**card_fields(uc, gc, image_url), audio_base64=None)
-        for uc, gc, image_url in await hydrate_user_cards(due_cards)
+        for uc, gc, image_url in await hydrate_user_cards(cards)
     ]
+
+
+async def fetch_review_summary(user_id: uuid.UUID) -> ReviewSummaryResponse:
+    saved = {"user_id": user_id, "status": FlashcardStatus.CONFIRMED}
+    level = {
+        "$switch": {
+            "branches": [
+                {"case": {"$lte": ["$repetitions", 0]}, "then": "new"},
+                {"case": {"$lt": ["$repetitions", _MASTERED_REPETITIONS]}, "then": "learning"},
+            ],
+            "default": "mastered",
+        }
+    }
+    today = datetime.now(UTC).date()
+    days = [today + timedelta(days=i) for i in range(1, _SCHEDULE_DAYS + 1)]
+    upcoming, scheduled, rows = await asyncio.gather(
+        UserFlashcard.find({**saved, "next_review_date": {"$gt": today}})
+        .sort([("next_review_date", 1), ("_id", 1)])
+        .limit(_UPCOMING_CARDS)
+        .to_list(),
+        UserFlashcard.find({**saved, "next_review_date": {"$gte": days[0], "$lte": days[-1]}})
+        .aggregate([{"$group": {"_id": "$next_review_date", "count": {"$sum": 1}}}])
+        .to_list(),
+        UserFlashcard.find(saved)
+        .aggregate([{"$group": {"_id": level, "count": {"$sum": 1}}}])
+        .to_list(),
+    )
+    due_counts = {row["_id"].date(): row["count"] for row in scheduled}
+    return ReviewSummaryResponse(
+        schedule=[DailyCount(date=day, count=due_counts.get(day, 0)) for day in days],
+        upcoming=await _review_cards(upcoming),
+        memory=MemoryLevels(**{row["_id"]: row["count"] for row in rows}),
+    )
 
 
 async def submit_review(

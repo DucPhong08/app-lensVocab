@@ -81,6 +81,7 @@ class UserMeResponse(BaseModel):
     plus_trial_eligible: bool = False
     daily_quota_left: int
     is_active: bool
+    is_admin: bool = False
     preferences: UserPreferences = Field(default_factory=UserPreferences)
     scan_settings: ScanSettings | None = None
     preference_limits: PreferenceLimits | None = None
