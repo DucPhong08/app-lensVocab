@@ -53,6 +53,8 @@ _AUTH_LIMITS: dict[str, tuple[int, int]] = {
     "login": (15, 60),
     "google": (15, 60),
     "register": (10, 300),
+    "forgot_password": (5, 300),
+    "reset_password": (10, 300),
 }
 _MAX_FALLBACK_IPS = 2048
 _REDIS_BACKOFF_SECONDS = 5.0
@@ -162,7 +164,9 @@ def _consume_fallback_window(key: str, limit: int, window_seconds: int) -> None:
 
 
 async def consume_auth_quota(
-    request: Request, action: Literal["login", "register", "google"], redis: Redis
+    request: Request,
+    action: Literal["login", "register", "google", "forgot_password", "reset_password"],
+    redis: Redis,
 ) -> None:
     global _redis_down_until
     try:

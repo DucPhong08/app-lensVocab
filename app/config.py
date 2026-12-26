@@ -27,6 +27,16 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24
 
+    # Empty SMTP_HOST disables real email delivery of password reset codes.
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = Field(587, ge=1, le=65535)
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = Field("", repr=False)
+    SMTP_FROM_EMAIL: str = ""
+    PASSWORD_RESET_OTP_TTL_SECONDS: int = Field(600, ge=60, le=3600)
+    # Demo only: return the OTP in the response when SMTP is not configured. Set false in production.
+    PASSWORD_RESET_DEMO_OTP: bool = True
+
     AWS_ACCESS_KEY_ID: str = Field("", repr=False)
     AWS_SECRET_ACCESS_KEY: str = Field("", repr=False)
     AWS_REGION: str = "ap-southeast-1"

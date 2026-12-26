@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from redis.exceptions import RedisError
 
 from app.dependencies.auth import get_current_user
 from app.models.user import User
 from app.redis_client import get_redis
 from app.schemas.auth import (
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     GoogleLoginRequest,
     GoogleTokenResponse,
     LoginRequest,
     RegisterRequest,
+    ResetPasswordRequest,
     TokenResponse,
     UserMeResponse,
 )
@@ -28,12 +34,24 @@ from app.services.google_auth_service import (
     link_google,
 )
 from app.services.guest_quota_service import AuthRateLimitError, consume_auth_quota
+from app.services.password_reset_service import (
+    EmailNotRegisteredError,
+    InvalidOrExpiredOtpError,
+    OtpTooManyAttemptsError,
+    PasswordResetDeliveryError,
+    PasswordResetNotConfiguredError,
+    confirm_password_reset,
+    request_password_reset,
+)
 from app.services.user_service import read_profile
 
 router = APIRouter()
 
 
-async def _enforce_auth_limit(request: Request, action: str) -> None:
+AuthAction = Literal["login", "register", "google", "forgot_password", "reset_password"]
+
+
+async def _enforce_auth_limit(request: Request, action: AuthAction) -> None:
     try:
         await consume_auth_quota(request, action, get_redis())  # type: ignore[arg-type]
     except AuthRateLimitError as exc:
@@ -80,6 +98,43 @@ async def login(request: Request, body: LoginRequest) -> TokenResponse:
 )
 async def get_me(current_user: User = Depends(get_current_user)) -> UserMeResponse:
     return await read_profile(current_user)
+
+
+@router.post(
+    "/auth/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Request a password reset OTP by email",
+)
+async def forgot_password(request: Request, body: ForgotPasswordRequest) -> ForgotPasswordResponse:
+    await _enforce_auth_limit(request, "forgot_password")
+    try:
+        return await request_password_reset(body.email, get_redis())
+    except EmailNotRegisteredError as exc:
+        raise HTTPException(status_code=404, detail="EMAIL_NOT_REGISTERED") from exc
+    except UserInactiveError as exc:
+        raise HTTPException(status_code=403, detail="USER_INACTIVE") from exc
+    except PasswordResetNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail="PASSWORD_RESET_NOT_CONFIGURED") from exc
+    except PasswordResetDeliveryError as exc:
+        raise HTTPException(status_code=503, detail="PASSWORD_RESET_DELIVERY_FAILED") from exc
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail="REDIS_CONNECTION_FAILED") from exc
+
+
+@router.post("/auth/reset-password", summary="Set a new password with the emailed OTP")
+async def reset_password(request: Request, body: ResetPasswordRequest) -> dict[str, str]:
+    await _enforce_auth_limit(request, "reset_password")
+    try:
+        await confirm_password_reset(body.email, body.otp, body.new_password, get_redis())
+    except InvalidOrExpiredOtpError as exc:
+        raise HTTPException(status_code=400, detail="INVALID_OR_EXPIRED_OTP") from exc
+    except OtpTooManyAttemptsError as exc:
+        raise HTTPException(status_code=429, detail="OTP_TOO_MANY_ATTEMPTS") from exc
+    except UserInactiveError as exc:
+        raise HTTPException(status_code=403, detail="USER_INACTIVE") from exc
+    except RedisError as exc:
+        raise HTTPException(status_code=503, detail="REDIS_CONNECTION_FAILED") from exc
+    return {"message": "PASSWORD_RESET_SUCCESS"}
 
 
 @router.post(

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
+
+from pymongo.errors import DuplicateKeyError
 
 from app.models.flashcard import UserFlashcard
 from app.models.review import ReviewLog
@@ -8,7 +11,13 @@ from app.models.setting import SystemSetting
 from app.models.user import User
 from app.models.word_set import WordSet
 from app.schemas.auth import UserMeResponse
-from app.schemas.user import PreferenceLimits, UpdatePreferencesRequest, UserPreferencesResponse
+from app.schemas.user import (
+    PreferenceLimits,
+    UpdatePreferencesRequest,
+    UpdateProfileRequest,
+    UserPreferencesResponse,
+)
+from app.services.auth_service import EmailAlreadyRegisteredError
 from app.services.avatar_service import avatar_url, owned_avatar_key
 from app.services.card_image_service import cleanup_card_image, cleanup_image
 from app.services.plus_trial_service import trial_eligible
@@ -65,6 +74,21 @@ async def read_profile(current_user: User) -> UserMeResponse:
             "preference_limits": PreferenceLimits.model_validate(preferences.model_dump()),
         }
     )
+
+
+async def update_profile(current_user: User, body: UpdateProfileRequest) -> UserMeResponse:
+    changes = body.model_dump(exclude_unset=True)
+    email = changes.get("email")
+    if email and email != current_user.email:
+        if await User.find_one({"email": email, "_id": {"$ne": current_user.id}}) is not None:
+            raise EmailAlreadyRegisteredError("EMAIL_ALREADY_REGISTERED")
+    if changes:
+        changes["updated_at"] = datetime.now(UTC)
+        try:
+            await current_user.set(changes)
+        except DuplicateKeyError as exc:
+            raise EmailAlreadyRegisteredError("EMAIL_ALREADY_REGISTERED") from exc
+    return await read_profile(current_user)
 
 
 async def update_preferences(
